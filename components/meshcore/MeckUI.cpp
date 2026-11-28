@@ -110,6 +110,9 @@ static inline bool meck_hw_keyboard_active(void) { return false; }
 #include <climits>
 #include <cstdarg>   // va_list, va_start, va_end (meck_debug_log_printf)
 #include <cerrno>    // errno (Debug Logs fopen error reporting)
+#if CONFIG_MECK_LORAFISH
+#include "LoRaFishP4.h"   // LoRaGotchi build: aquarium page and fish screen
+#endif
 
 // ----------------------------------------------------------------------------
 // Orientation-aware logical dimensions
@@ -466,7 +469,14 @@ static lv_obj_t *g_tileview        = NULL;
 // PAGE count, not MECK_HOME_TILE_COUNT: a second same-named define here
 // silently redefined the button-grid macro above to 7, capping button
 // registration so Trace, Audio and Web were all styled as index 7 (red).
+#if CONFIG_MECK_LORAFISH
+// LoRaGotchi build: the aquarium page sits between Timezones and Hibernate
+// (index MECK_LORAFISH_PAGE), so Left from the tile grid wraps onto it.
+#define MECK_HOME_PAGE_COUNT 9
+#define MECK_LORAFISH_PAGE   7
+#else
 #define MECK_HOME_PAGE_COUNT 8
+#endif
 static lv_obj_t *g_home_tiles[MECK_HOME_PAGE_COUNT] = { NULL };
 
 // Timezones home page (world clock, ported from the watch): three rows --
@@ -7147,6 +7157,43 @@ static void create_page_clocks(lv_obj_t *page) {
     home_attach_clock_battery(page, 6);
 }
 
+#if CONFIG_MECK_LORAFISH
+// LoRaGotchi aquarium home page: the title, clock and battery as on every
+// home page, and the tank below them (LoRaFishP4.cpp draws it and handles
+// a long press on it).
+static void create_page_lorafish(lv_obj_t *page) {
+    lv_obj_t *title = lv_label_create(page);
+    lv_label_set_text(title, "LoRaGotchi");
+    lv_obj_set_style_text_color(title, lv_palette_main(LV_PALETTE_GREEN), 0);
+    meck_set_font(title, &meck_montserrat_28, 0);
+    lv_obj_align(title, LV_ALIGN_TOP_LEFT, NOTCH_SAFE_X, NOTCH_SAFE_Y);
+
+    home_attach_clock_battery(page, MECK_LORAFISH_PAGE);
+    lorafish_ui_create_page(page);
+}
+
+// For LoRaFishP4.cpp: is the aquarium page the one on screen?
+extern "C" bool meck_ui_lorafish_page_showing(void) {
+    return scr_home && (lv_screen_active() == scr_home) &&
+           (meck_home_page_index() == MECK_LORAFISH_PAGE);
+}
+
+// For LoRaFishP4.cpp: go to the aquarium page (the fish came home, or the
+// fish screen asked for the tank).
+extern "C" void meck_ui_show_lorafish_page(void) {
+    if (!scr_home || !g_tileview) return;
+    if (lv_screen_active() != scr_home) lv_screen_load(scr_home);
+    lv_tileview_set_tile_by_index(g_tileview, MECK_LORAFISH_PAGE, 0, LV_ANIM_OFF);
+}
+
+// For the pet's status line: unread messages, as the home tile grid's
+// MSG counter counts them (channel messages and DMs).
+extern "C" int lorafish_host_unread_count(void) {
+    Meck* mesh = meck_get_instance();
+    return (mesh ? mesh->getUnreadCount() : 0) + dm_total_unread();
+}
+#endif
+
 static void create_page_shutdown(lv_obj_t *page) {
     lv_obj_t *icon = lv_label_create(page);
     lv_label_set_text(icon, LV_SYMBOL_POWER);
@@ -7161,7 +7208,7 @@ static void create_page_shutdown(lv_obj_t *page) {
     lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(lbl, LV_ALIGN_CENTER, 0, 30);
 
-    home_attach_clock_battery(page, 7);
+    home_attach_clock_battery(page, MECK_HOME_PAGE_COUNT - 1);   // the last page
 }
 
 // ============================================================================
@@ -22204,6 +22251,15 @@ static void meck_p4kbd_poll(lv_timer_t *t) {
     // keyboard-only use blanks the screen mid-typing.
     lv_display_trigger_activity(NULL);
 
+#if CONFIG_MECK_LORAFISH
+    // LoRaGotchi fish screen (Games > LoRaGotchi): arrows move, Enter is the
+    // page's hold action, Esc is back. Other keys are swallowed there.
+    if (lorafish_ui_menu_active()) {
+        lorafish_ui_menu_key(key);
+        return;
+    }
+#endif
+
     // K270 microphone/record key: on the Voice screens it starts and stops a
     // recording (from the landing or inbox it opens the record screen and
     // starts). Elsewhere it toggles the canned-messages overlay on the
@@ -22675,7 +22731,10 @@ static void meck_ui_build_screens() {
     lv_obj_t *t_gps      = lv_tileview_add_tile(g_tileview, 4, 0, (lv_dir_t)(LV_DIR_LEFT | LV_DIR_RIGHT));
     lv_obj_t *t_battery  = lv_tileview_add_tile(g_tileview, 5, 0, (lv_dir_t)(LV_DIR_LEFT | LV_DIR_RIGHT));
     lv_obj_t *t_clocks   = lv_tileview_add_tile(g_tileview, 6, 0, (lv_dir_t)(LV_DIR_LEFT | LV_DIR_RIGHT));
-    lv_obj_t *t_shutdown = lv_tileview_add_tile(g_tileview, 7, 0, LV_DIR_LEFT);
+#if CONFIG_MECK_LORAFISH
+    lv_obj_t *t_lorafish = lv_tileview_add_tile(g_tileview, MECK_LORAFISH_PAGE, 0, (lv_dir_t)(LV_DIR_LEFT | LV_DIR_RIGHT));
+#endif
+    lv_obj_t *t_shutdown = lv_tileview_add_tile(g_tileview, MECK_HOME_PAGE_COUNT - 1, 0, LV_DIR_LEFT);
 
     g_home_tiles[0] = t_home;
     g_home_tiles[1] = t_recent;
@@ -22684,7 +22743,10 @@ static void meck_ui_build_screens() {
     g_home_tiles[4] = t_gps;
     g_home_tiles[5] = t_battery;
     g_home_tiles[6] = t_clocks;
-    g_home_tiles[7] = t_shutdown;
+#if CONFIG_MECK_LORAFISH
+    g_home_tiles[MECK_LORAFISH_PAGE] = t_lorafish;
+#endif
+    g_home_tiles[MECK_HOME_PAGE_COUNT - 1] = t_shutdown;
     // LVGL delivers LV_EVENT_GESTURE to the first ancestor of the pressed
     // object WITHOUT LV_OBJ_FLAG_GESTURE_BUBBLE (indev_gesture, lv_indev.c).
     // Every object with a parent carries that flag by default, so delivery
@@ -22735,6 +22797,9 @@ static void meck_ui_build_screens() {
     create_page_gps(t_gps);
     create_page_battery(t_battery);
     create_page_clocks(t_clocks);
+#if CONFIG_MECK_LORAFISH
+    create_page_lorafish(t_lorafish);
+#endif
     create_page_shutdown(t_shutdown);
 
     create_settings_screen();
@@ -22858,6 +22923,9 @@ static void meck_ui_teardown_screens() {
     }
     g_tileview = NULL;   // was a child of scr_home, already freed above
     for (int i = 0; i < MECK_HOME_PAGE_COUNT; i++) g_home_tiles[i] = NULL;
+#if CONFIG_MECK_LORAFISH
+    lorafish_ui_page_destroyed();   // its canvas was on the aquarium tile
+#endif
 
     meck_audio_ui_teardown();
     meck_reader_ui_teardown();

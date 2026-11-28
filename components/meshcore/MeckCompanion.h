@@ -45,6 +45,12 @@ public:
     // Call every meck_task loop iteration.
     void check();
 
+#if CONFIG_MECK_LORAFISH
+    // LoRaGotchi build: is an app connected over this link (the fish only
+    // reacts to adverts heard while no app is connected, as LoRagotchi-DX).
+    bool appConnected() const { return _serial && _serial->isConnected(); }
+#endif
+
 #if MECK_BLE_ENABLED
     // Called on meck_task once the connected app has collected every waiting
     // message (its CMD_SYNC_NEXT_MESSAGE got "no more messages" while the

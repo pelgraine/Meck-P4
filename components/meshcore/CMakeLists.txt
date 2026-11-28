@@ -80,8 +80,15 @@ idf_component_register(
         "meck_emoji_28.c"
         "meck_emoji_30.c"
         "meck_emoji_32.c"
+        # LoRaGotchi build (CONFIG_MECK_LORAFISH); each file compiles to
+        # nothing when the switch is off.
+        "lorafish/LoRaFish.cpp"
+        "lorafish/LoRaFishMeshState.cpp"
+        "lorafish/LoRaFishP4.cpp"
+        "lorafish/LoRaFishAquariumArt.cpp"
     INCLUDE_DIRS
         "."
+        "lorafish"
         "meshcore_src"
         "meshcore_src/helpers"
         "meshcore_src/ed25519"

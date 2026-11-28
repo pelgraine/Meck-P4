@@ -111,6 +111,9 @@ extern "C" {
 #pragma GCC diagnostic pop
 
 #include "MeckAudio.h"       // meck_audio_get_state / meck_audio_stop / meck_audio_ready
+#if CONFIG_MECK_LORAFISH
+#include "LoRaFishP4.h"      // LoRaGotchi build: Games > LoRaGotchi
+#endif
 #include "driver/i2s_std.h"  // i2s_slot_mode_t for the reconfig helper
 
 // ---- Audio path (es8311.cpp + main.cpp, all extern "C") --------------------
@@ -1032,6 +1035,17 @@ static void on_menu_gbc_row(lv_event_t *e)
     gbc_delete_screen(&scr_games_menu);
 }
 
+#if CONFIG_MECK_LORAFISH
+// Games > LoRaGotchi: the fish screen (LoRaFishP4.cpp). Its way out comes
+// back through meck_gbc_reopen_menu, the same way the ROM browser does.
+static void on_menu_lorafish_row(lv_event_t *e)
+{
+    (void)e;
+    lorafish_ui_open_menu();
+    gbc_delete_screen(&scr_games_menu);
+}
+#endif
+
 // Build and load the Games menu. Does NOT touch g_return_screen: the
 // return target is captured exactly once, on entry from outside the module
 // (meck_gbc_show_menu), and must survive internal menu<->browser hops.
@@ -1043,6 +1057,10 @@ static void gbc_build_and_load_menu(void)
     scr_games_menu = gbc_make_screen("Games", on_menu_back);
     gbc_make_row(scr_games_menu, LV_SYMBOL_KEYBOARD "  GBC Emulator", 100,
                  on_menu_gbc_row, NULL);
+#if CONFIG_MECK_LORAFISH
+    gbc_make_row(scr_games_menu, LV_SYMBOL_IMAGE "  LoRaGotchi", 170,
+                 on_menu_lorafish_row, NULL);
+#endif
     // Future rows (Snake, Minesweeper) slot in below at y = 100 + n*70.
     lv_screen_load(scr_games_menu);
 }
@@ -1053,6 +1071,15 @@ extern "C" void meck_gbc_show_menu(void)
     g_return_screen = lv_screen_active();
     gbc_build_and_load_menu();
 }
+
+#if CONFIG_MECK_LORAFISH
+// Back to the Games menu from the fish screen. Keeps g_return_screen, the
+// screen the Games menu was first opened from (as the ROM browser's way back).
+extern "C" void meck_gbc_reopen_menu(void)
+{
+    gbc_build_and_load_menu();
+}
+#endif
 
 extern "C" bool meck_gbc_running(void)
 {

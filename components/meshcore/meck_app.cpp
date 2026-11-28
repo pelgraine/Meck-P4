@@ -39,6 +39,9 @@
 #include "esp_random.h"
 #include "esp_attr.h"     // RTC_NOINIT_ATTR
 #include "esp_system.h"   // esp_reset_reason()
+#if CONFIG_MECK_LORAFISH
+#include "LoRaFishP4.h"   // LoRaGotchi build: the pet's start-up and loop
+#endif
 
 // ---- Static instances ----
 static P4DataStore g_dataStore;
@@ -309,6 +312,16 @@ extern "C" void meck_companion_push_contacts_full(void) {
 #endif
     g_wifi_companion.pushContactsFull();
 }
+
+#if CONFIG_MECK_LORAFISH
+// LoRaGotchi build: true while a companion app is connected (BLE or WiFi).
+extern "C" bool meck_lorafish_app_connected() {
+#if MECK_BLE_ENABLED
+    if (g_companion.appConnected()) return true;
+#endif
+    return g_wifi_companion.appConnected();
+}
+#endif
 
 #if MECK_BLE_ENABLED
 extern "C" void meck_ble_set_enabled(bool enabled) {
@@ -883,6 +896,11 @@ extern "C" bool meck_app_init() {
     // 5. Initialize Meck (loads or generates identity, loads channels, contacts)
     g_the_mesh->begin(g_dataStore, g_node_prefs);
 
+#if CONFIG_MECK_LORAFISH
+    // 5b. LoRaGotchi: DX visit state and the pet (its files on the SD card)
+    lorafish_app_begin(g_node_prefs.node_name, &g_rtc);
+#endif
+
     // 6. Copy bundled notification tones to SD and load tone config
     copyBundledSoundsToSD();
     // copyBundledPicturesToSD();  // disabled for v0.3.8
@@ -990,6 +1008,9 @@ static void meck_task(void* arg) {
         if (g_the_mesh) {
             g_the_mesh->loop();
         }
+#if CONFIG_MECK_LORAFISH
+        lorafish_app_service();   // the pet's loop and fish screen input
+#endif
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 }

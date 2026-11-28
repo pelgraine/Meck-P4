@@ -229,6 +229,20 @@ extern "C" void meck_tables_end_outgoing();
 // P4MeshTables::isOurOutgoing() on the active tables (client repeat mode).
 extern "C" bool meck_tables_is_our_outgoing(const mesh::Packet* pkt);
 
+#if CONFIG_MECK_LORAFISH
+// LoRaGotchi build (lorafish/): DX visit state, the #loragotchi-dx channel,
+// and the pet's mesh events. The fish lock guards the pet and DX state,
+// shared by meck_task (mesh events, DX visits) and the LVGL task (drawing).
+#include "LoRaFishMesh.h"
+#include "LoRagotchiChannel.h"
+extern "C" void lorafish_lock(void);
+extern "C" void lorafish_unlock(void);
+extern "C" bool meck_lorafish_app_connected(void);
+void loRaFishOnMessage();        // a text message arrived
+void loRaFishOnContactAdvert();  // an advert from a contact was heard
+void loRaFishOnAck();            // a DM this node sent was acknowledged
+#endif
+
 
 class P4MillisecondClock : public mesh::MillisecondClock {
 public:
@@ -735,6 +749,18 @@ public:
         // correct, no NVS schema bump so custom channels survive.
         migrateChannelSecrets();
 
+#if CONFIG_MECK_LORAFISH
+        // LoRaGotchi: join #loragotchi-dx in a vacant slot if it isn't
+        // already on the device; saved channels are never replaced
+        // (LoRagotchi-DX MyMesh::begin).
+        {
+            const auto channelResult = LoRagotchiChannel::ensureJoined(*this);
+            LoRagotchiChannel::startupResult = channelResult;
+            if (channelResult == LoRagotchiChannel::Result::Added) saveChannels();
+            printf("Meck: LoRagotchi hashtag channel: %u\n", unsigned(channelResult));
+        }
+#endif
+
         // Load contacts from NVS
         loadContactsFromStore();
 
@@ -752,6 +778,13 @@ public:
     void loop() {
         _rtc_ref.tick();
         BaseChatMesh::loop();
+#if CONFIG_MECK_LORAFISH
+        lorafish_lock();
+        serviceLoRaFishVisit();
+        serviceLoRaFishGuestReturn();
+        serviceLoRaFishArrival();
+        lorafish_unlock();
+#endif
 
         // Lazy contact save — 3s delay to batch rapid changes
         if (_contacts_save_pending && millis() >= _contacts_save_at) {
@@ -3225,6 +3258,13 @@ protected:
     // (from the packet path), SNR, and hop count. This is the same mechanism
     // stock MeshCore companion firmware uses.
     void logRxRaw(float snr, float rssi, const uint8_t raw[], int len) override {
+#if CONFIG_MECK_LORAFISH
+        // LoRaGotchi: every received packet is a radio sample for the pet.
+        lorafish_last_rssi = rssi;
+        lorafish_last_snr = snr;
+        lorafish_last_rf_ms = millis();
+        lorafish_rf_sample_seq++;
+#endif
         meck_companion_push_rx_log((int8_t)(snr * 4), (int8_t)rssi, raw, len);
     }
 
@@ -3476,7 +3516,419 @@ protected:
         meck_companion_push_channel_msg(ch_idx, pl, timestamp, snr4,
                                         scope_marker, pkt->path, path_bytes, text);
         }
+#if CONFIG_MECK_LORAFISH
+        loRaFishOnMessage();   // the pet reacts to every received message
+#endif
     }
+
+#if CONFIG_MECK_LORAFISH
+    // ---- LoRaGotchi DX visits (Meck-P4 LoRaGotchi build) ----
+    // Ported from Meck Watch's fish build (MyMesh.cpp there), which took them
+    // from LoRagotchi-DX's MyMesh.cpp (MIT, see lorafish/NOTICE.md). Called
+    // on meck_task; each one holds the fish lock while it uses the DX state.
+public:
+    // LEG1 egg adoption and LFG1 DX visit messages: handled here and kept out
+    // of the inbox and the app. Returns true when the text was one of them.
+    bool loRaFishHandleText(const ContactInfo& from, const char* text) {
+        if (!text) return false;
+        if (strncmp(text,"LEG1|",5)==0) {
+            char reply[80]={};
+            lorafish_lock();
+            const bool answer = loragotchiEggMessage(from.id.pub_key,text,reply,sizeof(reply)) && reply[0];
+            lorafish_unlock();
+            if (answer) {
+                uint32_t hash=0,timeout=0;
+                sendMessage(from,getRTCClock()->getCurrentTime(),0,reply,hash,timeout);
+            }
+            return true;
+        }
+        if (strncmp(text,"LFG1|",5)!=0) return false;
+        lorafish_lock();
+        loRaFishHandleVisitText(from, text);
+        lorafish_unlock();
+        return true;
+    }
+
+    int sendLoRaFishCommit(const ContactInfo& destination) {
+        if ((!loragotchiDXHome.pending && !loragotchiDXHome.committing) ||
+            !loragotchiDXHome.destinationKnown ||
+            memcmp(destination.id.pub_key, loragotchiDXHome.destinationKey, 32))
+            return MSG_SEND_FAILED;
+        const char* payload = loRaFishCommitFrame.forVisit(destination.id.pub_key,
+            loragotchiDXHome.txid, loragotchiDXHome.fishid);
+        if (!payload) return MSG_SEND_FAILED;
+        if (!loRaFishQueueReady()) return MSG_SEND_FAILED;
+        uint32_t ack = 0, timeout = 0;
+        int result = sendMessage(destination, getRTCClock()->getCurrentTime(),
+            loragotchiDXVisit.attempts, payload, ack, timeout);
+        loragotchiDXVisit.sent(millis(), timeout, loRaFishRandom(), result >= 0);
+        if (result >= 0 && !loragotchiDXHome.committing) {
+            loragotchiDXHome.pending = false;
+            loragotchiDXHome.committing = true;
+            loragotchiDXSave();
+        }
+        return result;
+    }
+
+    bool loRaFishQueueReady() const {
+        // Conservative local backpressure: don't add retries behind any queued
+        // TX, or while a packet is on-air. Shared MeshCore queue/radio policy
+        // is untouched. getOutboundCount(0xFFFFFFFF) counts every queued packet.
+        return _mgr->getOutboundCount(0xFFFFFFFF) == 0 && _radio->isInRecvMode() && !_radio->isReceiving();
+    }
+
+    bool loRaFishTxPending() const {
+        // Incoming traffic blocks a new send, but must not extend a response window.
+        return _mgr->getOutboundCount(0xFFFFFFFF) != 0 || !_radio->isInRecvMode();
+    }
+
+    uint32_t loRaFishRandom() {
+        uint32_t value;
+        getRNG()->random(reinterpret_cast<uint8_t*>(&value), sizeof(value));
+        return value;
+    }
+
+    void trackLoRaFishRequest(const char* request, uint32_t timeout) {
+        loragotchiDXVisit.begin(LoRaFishVisit::Request, millis());
+        strncpy(loragotchiDXVisit.request, request, sizeof(loragotchiDXVisit.request)-1);
+        loragotchiDXVisit.request[sizeof(loragotchiDXVisit.request)-1] = 0;
+        loragotchiDXVisit.sent(millis(), timeout, loRaFishRandom(), true);
+    }
+
+    bool recallLoRaFish() {
+        if ((!loragotchiDXHome.committing && !loragotchiDXHome.away) ||
+            !loragotchiDXHome.destinationKnown) return false;
+        if (loragotchiDXVisit.phase != LoRaFishVisit::Recall)
+            loragotchiDXVisit.begin(LoRaFishVisit::Recall, millis());
+        serviceLoRaFishVisit();
+        return true;
+    }
+
+    void expireLoRaFishReservation() {
+        if (loragotchiDXGuest.reserved && !loragotchiDXGuest.present &&
+            loragotchiDXGuestReturn.status == LoRaFishGuestReturn::Idle &&
+            LoRaFishTiming::reached(millis(), loragotchiDXReservation.due)) {
+            loragotchiDXGuest.reserved = false;
+            // Keep this peer/transaction as a cancellation tombstone until next intake.
+            loragotchiDXReservation.expired = true;
+            loragotchiDXSave();
+        }
+    }
+
+    void serviceLoRaFishVisit() {
+        expireLoRaFishReservation();
+        if (!loragotchiDXHome.pending && !loragotchiDXHome.committing && !loragotchiDXHome.away) {
+            if (loragotchiDXVisit.running()) loragotchiDXVisit.stop();
+            return;
+        }
+        const uint32_t now = millis();
+        if (!loragotchiDXVisit.running()) return;
+        loragotchiDXVisit.observeTx(now, loRaFishTxPending());
+        if (loragotchiDXVisit.exhausted(now)) {
+            if (loragotchiDXHome.committing || loragotchiDXHome.away) {
+                // A queued COMMIT may have arrived. Preserve identity and accept late
+                // ARRIVED/RETURN; only explicit application confirmation ends the visit.
+                loragotchiDXVisit.phase = LoRaFishVisit::Unconfirmed;
+            } else {
+                loragotchiDXHome.pending = false;
+                loragotchiDXVisit.phase = LoRaFishVisit::NoReply;
+                loragotchiDXSave();
+            }
+            return;
+        }
+        if (!loRaFishQueueReady() || !loragotchiDXVisit.ready(now)) return;
+        auto* destination = loragotchiDXHome.destinationKnown ?
+            lookupContactByPubKey(loragotchiDXHome.destinationKey, 32) : nullptr;
+        if (!destination) return; // no fallback to a reordered contact; deadline still runs
+        if (loragotchiDXVisit.phase == LoRaFishVisit::Commit) {
+            sendLoRaFishCommit(*destination);
+            return;
+        }
+        char recall[80];
+        snprintf(recall, sizeof(recall), "LFG1|RECALL|%lu|%lu",
+            (unsigned long)loragotchiDXHome.txid, (unsigned long)loragotchiDXHome.fishid);
+        const char* payload = loragotchiDXVisit.phase == LoRaFishVisit::Request ?
+            loragotchiDXVisit.request : recall;
+        if (!payload[0]) return;
+        uint32_t ack = 0, timeout = 0;
+        int result = sendMessage(*destination, getRTCClock()->getCurrentTime(),
+            loragotchiDXVisit.attempts, payload, ack, timeout);
+        loragotchiDXVisit.sent(now, timeout, loRaFishRandom(), result >= 0);
+    }
+
+    bool acknowledgeLoRaFishGuestReturn(uint32_t hash) {
+        if (!loragotchiDXGuestReturn.acknowledge(hash)) return false;
+        loragotchiDXGuest.present = false;
+        loragotchiDXGuest.reserved = false;
+        loragotchiDXSave();
+        return true;
+    }
+
+    bool acknowledgeLoRaFishArrival(uint32_t hash) {
+        if (!loragotchiDXGuest.present || !loragotchiDXGuest.ownerKnown ||
+            loragotchiDXGuestReturn.status != LoRaFishGuestReturn::Idle ||
+            !loRaFishArrival.matches(loragotchiDXGuest.ownerKey,
+                loragotchiDXGuest.txid, loragotchiDXGuest.fishid)) return false;
+        if (!loRaFishArrival.acknowledge(hash)) return false;
+        printf("[LFG1 PEER] ARRIVED transport ACK received\n");
+        return true;
+    }
+
+    void serviceLoRaFishArrival() {
+        if (!loRaFishArrival.active) return;
+        if (!loragotchiDXGuest.present || !loragotchiDXGuest.ownerKnown ||
+            loragotchiDXGuestReturn.status != LoRaFishGuestReturn::Idle ||
+            !loRaFishArrival.matches(loragotchiDXGuest.ownerKey,
+                loragotchiDXGuest.txid, loragotchiDXGuest.fishid)) {
+            loRaFishArrival = LoRaFishArrival{};
+            return;
+        }
+        auto& retry = loRaFishArrival.retry;
+        if (!retry.running()) return;
+        const uint32_t now = millis();
+        retry.observeTx(now, loRaFishTxPending());
+        if (retry.exhausted(now)) {
+            retry.phase = LoRaFishVisit::Unconfirmed;
+            printf("[LFG1 PEER] ARRIVED retry budget exhausted; visitor retained\n");
+            return;
+        }
+        if (!retry.ready(now) || !loRaFishQueueReady()) return;
+        auto* owner = lookupContactByPubKey(loRaFishArrival.ownerKey, 32);
+        if (!owner) return;
+        char reply[80];
+        snprintf(reply, sizeof(reply), "LFG1|ARRIVED|%lu|%lu",
+            (unsigned long)loRaFishArrival.txid, (unsigned long)loRaFishArrival.fishid);
+        uint32_t hash = 0, timeout = 0;
+        int result = sendMessage(*owner, getRTCClock()->getCurrentTime(), retry.attempts,
+            reply, hash, timeout);
+        loRaFishArrival.sent(hash, now, timeout, loRaFishRandom(), result >= 0);
+        printf("[LFG1 PEER] ARRIVED TX result=%d attempt=%u\n", result, retry.attempts);
+    }
+
+    bool returnLoRaFishGuest() {
+        if(!loragotchiDXGuest.ownerKnown || (!loragotchiDXGuest.present && !loragotchiDXGuest.reserved))return false;
+        if(loragotchiDXGuestReturn.status==LoRaFishGuestReturn::Pending)return true;
+        loRaFishArrival = LoRaFishArrival{};
+        loragotchiDXGuestReturn.start(millis());return true;
+    }
+
+    void serviceLoRaFishGuestReturn() {
+        if(!loragotchiDXGuestReturn.ready(millis()))return;
+        uint32_t hash=0,timeout=0;
+        bool success = false;
+        auto* owner=lookupContactByPubKey(loragotchiDXGuest.ownerKey,32);
+        if(owner) {
+            char msg[80];snprintf(msg,sizeof(msg),"LFG1|RETURN|%lu|%lu|%c",
+                (unsigned long)loragotchiDXGuest.txid,(unsigned long)loragotchiDXGuest.fishid,
+                loragotchiDXLocalColorCapable?'C':'M');
+            success = sendMessage(*owner,getRTCClock()->getCurrentTime(),
+                loragotchiDXGuestReturn.attempts,msg,hash,timeout) >= 0;
+        }
+        loragotchiDXGuestReturn.sent(hash,millis(),timeout,success);
+    }
+
+    // LoRaGotchi Send advert menu: zero-hop, or flood as the Adverts home
+    // page sends it (with position when position sharing is on).
+    bool loRaFishAdvert(bool flood) {
+        if (!_prefs) return false;
+        mesh::Packet* pkt;
+        if (_prefs->position_mode != 0 &&
+            (_prefs->position_lat_e7 != 0 || _prefs->position_lon_e7 != 0)) {
+            pkt = createSelfAdvert(_prefs->node_name,
+                                   (double)_prefs->position_lat_e7 / 1e7,
+                                   (double)_prefs->position_lon_e7 / 1e7);
+        } else {
+            pkt = createSelfAdvert(_prefs->node_name);
+        }
+        if (!pkt) return false;
+        if (flood) sendFlood(pkt);
+        else       sendZeroHop(pkt);
+        return true;
+    }
+
+    // The fish's Phone pairing page shows the BLE PIN.
+    uint32_t getBLEPin() const { return _prefs ? _prefs->ble_pin : 0; }
+
+private:
+    // LFG1 visit protocol (the LFG1 part of Meck Watch's MyMesh::queueMessage).
+    void loRaFishHandleVisitText(const ContactInfo& from, const char* text) {
+        expireLoRaFishReservation();
+        unsigned long tx=0,fid=0;
+        printf("[LFG1 PEER] RX from='%s' text=%s\n",from.name,text);
+
+        const bool fromDestination=loragotchiDXHome.destinationKnown &&
+            !memcmp(loragotchiDXHome.destinationKey,from.id.pub_key,32);
+        if (strncmp(text,"LFG1|REQ|",9)==0) {
+            unsigned st=2; char nm[24]="DX Fish";
+            int n=sscanf(text+9,"%lu|%lu|%u|%23[^\n]",&tx,&fid,&st,nm);
+            if(n>=3) {
+                const bool sameTx=(loragotchiDXGuest.txid==tx && loragotchiDXGuest.fishid==fid &&
+                    loragotchiDXGuest.ownerKnown && !memcmp(from.id.pub_key,loragotchiDXGuest.ownerKey,32));
+                char reply[80];
+                if(sameTx && (loragotchiDXReservation.expired || loragotchiDXGuestReturn.status!=LoRaFishGuestReturn::Idle)) {
+                    if (!loragotchiDXReservation.expired && loragotchiDXGuestReturn.status != LoRaFishGuestReturn::Confirmed) return;
+                    snprintf(reply,sizeof(reply),"LFG1|RETURN|%lu|%lu|%c%s",tx,fid,loragotchiDXLocalColorCapable?'C':'M',
+                        loragotchiDXReservation.expired ? "|CANCEL1" : "");
+                    uint32_t hash=0,timeout=0;sendMessage(from,getRTCClock()->getCurrentTime(),0,reply,hash,timeout);
+                    return;
+                }
+                if((!loragotchiDXGuest.present && !loragotchiDXGuest.reserved) || sameTx) {
+                    if(!sameTx) {
+                        loragotchiDXGuest=LoRaGotchiDXGuestState{};
+                        loragotchiDXGuestReturn=LoRaFishGuestReturn{};
+                        loRaFishArrival=LoRaFishArrival{};
+                        memcpy(loragotchiDXGuest.ownerKey,from.id.pub_key,32);loragotchiDXGuest.ownerKnown=true;
+                        loragotchiDXGuest.txid=tx; loragotchiDXGuest.fishid=fid;
+                        loragotchiDXGuest.stage=(uint8_t)st;
+                        strncpy(loragotchiDXGuest.guestName,nm,sizeof(loragotchiDXGuest.guestName)-1);
+                        loragotchiDXGuest.guestName[sizeof(loragotchiDXGuest.guestName)-1]=0;
+                        strncpy(loragotchiDXGuest.homeName,from.name,sizeof(loragotchiDXGuest.homeName)-1);
+                        loragotchiDXGuest.homeName[sizeof(loragotchiDXGuest.homeName)-1]=0;
+                        loragotchiDXGuest.reserved=true;
+                        loragotchiDXReservation.start(millis());
+                        loragotchiDXSave();
+                    }
+                    if (LORAGOTCHI_WATER_EDITION)
+                        snprintf(reply,sizeof(reply),"LFG1|ACK|%lu|%lu|S1",tx,fid);
+                    else
+                        snprintf(reply,sizeof(reply),"LFG1|ACK|%lu|%lu",tx,fid);
+                } else {
+                    snprintf(reply,sizeof(reply),"LFG1|BUSY|%lu|%lu",tx,fid);
+                }
+                uint32_t ack=0,to=0;
+                int r=sendMessage(from,getRTCClock()->getCurrentTime(),0,reply,ack,to);
+                printf("[LFG1 PEER] %s TX result=%d\n", sameTx || (!loragotchiDXGuest.present && loragotchiDXGuest.reserved) ? "ACK" : "BUSY",r);
+            }
+        } else if (strncmp(text,"LFG1|ACK|",9)==0 && fromDestination &&
+            sscanf(text+9,"%lu|%lu",&tx,&fid)==2 &&
+            loragotchiDXHome.pending && !loragotchiDXVisit.exhausted(millis()) &&
+            loragotchiDXVisit.phase!=LoRaFishVisit::Commit &&
+            tx==loragotchiDXHome.txid && fid==loragotchiDXHome.fishid) {
+            loragotchiDXAirFallback = false;   // Water edition: the local pet is never an Air animal
+            loRaFishCommitFrame.prepare(from.id.pub_key, tx, fid,
+                loragotchiDXLocalHasColorGenes, loragotchiDXLocalColorIndex,
+                loragotchiDXLocalScalesColorIndex, loragotchiDXLocalEyesColorIndex,
+                loragotchiDXLocalMonoPixelTint, loragotchiDXLocalMonoPanel,
+                LORAGOTCHI_SPECIES_EDITION ? LoRaFishSpecies::wireSpecies(loragotchiDXLocalSpecies,text) : LoRaFishSpecies::TropicalFish,
+                LoRaFishSpecies::acknowledged(text));
+            // Duplicate acceptance cannot reset the retry budget or appearance.
+            loragotchiDXVisit.begin(LoRaFishVisit::Commit, millis());
+            int r=sendLoRaFishCommit(from);
+            printf("[LFG1 PEER] COMMIT TX result=%d; waiting for ARRIVED\n",r);
+        } else if (strncmp(text,"LFG1|ARRIVED|",13)==0 && fromDestination &&
+                   sscanf(text+13,"%lu|%lu",&tx,&fid)==2 &&
+                   loragotchiDXHome.committing && tx==loragotchiDXHome.txid && fid==loragotchiDXHome.fishid) {
+            loragotchiDXHome.pending=false;
+            loragotchiDXHome.committing=false;
+            loragotchiDXHome.away=true;
+            // A user recall already in flight must continue despite late ARRIVED.
+            if (loragotchiDXVisit.phase != LoRaFishVisit::Recall) loragotchiDXVisit.stop();
+            loragotchiDXHome.returned=false;
+            strncpy(loragotchiDXHome.destinationName,from.name,sizeof(loragotchiDXHome.destinationName)-1);
+            loragotchiDXHome.destinationName[sizeof(loragotchiDXHome.destinationName)-1]=0;
+            loragotchiDXSave();
+            printf("*** DX FISH CONFIRMED ARRIVED ***\n");
+        } else if (strncmp(text,"LFG1|COMMIT|",12)==0 &&
+               sscanf(text+12,"%lu|%lu",&tx,&fid)==2) {
+            if((loragotchiDXGuest.reserved || loragotchiDXGuest.present || loragotchiDXReservation.expired ||
+                loragotchiDXGuestReturn.status != LoRaFishGuestReturn::Idle) &&
+               tx==loragotchiDXGuest.txid && fid==loragotchiDXGuest.fishid &&
+               loragotchiDXGuest.ownerKnown && !memcmp(loragotchiDXGuest.ownerKey,from.id.pub_key,32)) {
+                // Keep the completed transaction as a tombstone until a new visit.
+                // A late COMMIT must replay RETURN, never resurrect the guest.
+                if(loragotchiDXReservation.expired || loragotchiDXGuestReturn.status!=LoRaFishGuestReturn::Idle) {
+                    if (!loragotchiDXReservation.expired && loragotchiDXGuestReturn.status != LoRaFishGuestReturn::Confirmed) return;
+                    char returned[80];snprintf(returned,sizeof(returned),"LFG1|RETURN|%lu|%lu|%c%s",tx,fid,loragotchiDXLocalColorCapable?'C':'M',
+                        loragotchiDXReservation.expired ? "|CANCEL1" : "");
+                    uint32_t hash=0,timeout=0;sendMessage(from,getRTCClock()->getCurrentTime(),0,returned,hash,timeout);return;
+                }
+                uint16_t incomingSpecies=0; bool hasSpecies=false;
+                if (!LoRaFishSpecies::extension(text,incomingSpecies,hasSpecies)) return;
+                // First accepted metadata owns identity. Short/full duplicate retries
+                // cannot downgrade or mutate it. Peer/key checks above still apply.
+                if (!loragotchiDXGuest.present) loragotchiDXGuest.species=incomingSpecies;
+                char colorMode='M'; unsigned bodyColor=0,scalesColor=0,eyesColor=0,monoPixelTint=0xFFFF;
+                const int fields=sscanf(text+12,"%lu|%lu|%c|%u|%u|%u|%u",
+                    &tx,&fid,&colorMode,&bodyColor,&scalesColor,&eyesColor,&monoPixelTint);
+                if (fields>=7 || !loragotchiDXGuest.present) {
+                    uint8_t hueBody=0, hueScales=0, hueEyes=0;
+                    const bool hasHues=fields>=7 && LoRaFishColour::extension(
+                        strstr(text,"|H1|"),hueBody,hueScales,hueEyes);
+                    loragotchiDXGuest.colorCapable=(fields>=4 && colorMode=='C');
+                    loragotchiDXGuest.color=(fields>=4 && bodyColor<=6) ? (uint8_t)bodyColor : 6;
+                    loragotchiDXGuest.scalesColor=(fields>=5 && scalesColor<=6) ? (uint8_t)scalesColor : loragotchiDXGuest.color;
+                    loragotchiDXGuest.eyesColor=(fields>=6 && eyesColor<=6) ? (uint8_t)eyesColor : loragotchiDXGuest.color;
+                    loragotchiDXGuest.monoPixelTint=(fields>=7 && monoPixelTint<=0xFFFF) ? (uint16_t)monoPixelTint : 0xFFFF;
+                    const char* panel=strstr(text, "|P1|"); unsigned panelValue=0;
+                    if (panel && sscanf(panel, "|P1|%u", &panelValue)==1 && panelValue < 3)
+                        loragotchiDXGuest.monoPanel=(uint8_t)panelValue;
+                    else loragotchiDXGuest.monoPanel=0;
+                    if (hasHues) {
+                        loragotchiDXGuest.color=hueBody; loragotchiDXGuest.scalesColor=hueScales;
+                        loragotchiDXGuest.eyesColor=hueEyes;
+                    }
+                }
+                const bool firstArrival = !loragotchiDXGuest.present;
+                loragotchiDXGuest.reserved=false;
+                loragotchiDXGuest.present=true;
+                loragotchiDXSave();
+                if(firstArrival)
+                    printf("*** DX FISH ARRIVED: %s from %s ***\n",loragotchiDXGuest.guestName,loragotchiDXGuest.homeName);
+                else
+                    printf("[LFG1 PEER] duplicate COMMIT; confirmation budget unchanged\n");
+
+                // One bounded confirmation job per visit. Duplicate COMMITs cannot
+                // restart its budget or bypass pacing, including after ACK/exhaustion.
+                if (!loRaFishArrival.matches(from.id.pub_key, tx, fid))
+                    loRaFishArrival.start(from.id.pub_key, tx, fid, millis());
+                serviceLoRaFishArrival();
+            }
+        } else if (strncmp(text,"LFG1|BUSY|",10)==0 && fromDestination && loragotchiDXHome.pending &&
+            loragotchiDXVisit.phase!=LoRaFishVisit::Commit &&
+            sscanf(text+10,"%lu|%lu",&tx,&fid)==2 && tx==loragotchiDXHome.txid && fid==loragotchiDXHome.fishid) {
+            loragotchiDXHome.pending=false; loragotchiDXHome.committing=false; loragotchiDXHome.away=false; loragotchiDXSave();
+            loragotchiDXVisit.stop();
+            printf("[LFG1 PEER] destination busy\n");
+        } else if (strncmp(text,"LFG1|RECALL|",12)==0 &&
+                   sscanf(text+12,"%lu|%lu",&tx,&fid)==2) {
+            if(tx==loragotchiDXGuest.txid && fid==loragotchiDXGuest.fishid &&
+                loragotchiDXGuest.ownerKnown && !memcmp(loragotchiDXGuest.ownerKey,from.id.pub_key,32)) {
+                if(loragotchiDXGuest.reserved) {
+                    loragotchiDXReservation.due=millis();expireLoRaFishReservation();
+                }
+                if(loragotchiDXGuest.present) returnLoRaFishGuest();
+                else {
+                    char reply[80];snprintf(reply,sizeof(reply),"LFG1|RETURN|%lu|%lu|%c%s",tx,fid,
+                        loragotchiDXLocalColorCapable?'C':'M',loragotchiDXReservation.expired ? "|CANCEL1" : "");
+                    uint32_t ack=0,to=0;sendMessage(from,getRTCClock()->getCurrentTime(),0,reply,ack,to);
+                }
+            }
+        } else if (strncmp(text,"LFG1|RETURN|",12)==0 && fromDestination &&
+                   (loragotchiDXHome.pending || loragotchiDXHome.committing || loragotchiDXHome.away) &&
+                   sscanf(text+12,"%lu|%lu",&tx,&fid)==2 &&
+                   tx==loragotchiDXHome.txid && fid==loragotchiDXHome.fishid) {
+            char returnMode=0;
+            const bool hasReturnMode=sscanf(text+12,"%lu|%lu|%c",&tx,&fid,&returnMode)==3;
+            char cancelled[80];
+            snprintf(cancelled,sizeof(cancelled),"LFG1|RETURN|%lu|%lu|%c|CANCEL1",tx,fid,returnMode);
+            const bool cancelledReservation=hasReturnMode && strcmp(text,cancelled)==0;
+            loragotchiDXReturnedFromMonochrome=!cancelledReservation && hasReturnMode && returnMode=='M';
+            loragotchiDXHome.completedVisit = !cancelledReservation &&
+                (loragotchiDXHome.committing || loragotchiDXHome.away);
+            // Opt-in, backwards-compatible capability claim from the actual visit
+            // destination, not inferred from its mutable display name or fish emoji.
+            char communityReturn[80];
+            snprintf(communityReturn,sizeof(communityReturn),"LFG1|RETURN|%lu|%lu|C|AQUARIUM1",tx,fid);
+            loragotchiDXHome.communityVisit = loragotchiDXHome.completedVisit &&
+                strcmp(text,communityReturn) == 0;
+            loragotchiDXHome.pending=false; loragotchiDXHome.committing=false; loragotchiDXHome.away=false; loragotchiDXHome.returned=true; loragotchiDXSave();
+            loragotchiDXVisit.stop();
+            printf("*** DX FISH RETURNED HOME ***\n");
+        }
+    }
+
+protected:   // the overrides below stay protected, as before
+#endif  // CONFIG_MECK_LORAFISH
 
     void onMessageRecv(const ContactInfo& from, mesh::Packet* pkt,
                         uint32_t sender_timestamp, const char* text) override {
@@ -3504,6 +3956,12 @@ protected:
         printf("Meck: DM from %s (ts=%u path=%u snr=%.1f): %s\n",
                from.name, (unsigned)sender_timestamp,
                (unsigned)path_len, (double)snr, text);
+
+#if CONFIG_MECK_LORAFISH
+        // LoRaGotchi egg (LEG1|...) and visit (LFG1|...) messages are handled
+        // here and kept out of the inbox and the app, as in LoRagotchi-DX.
+        if (loRaFishHandleText(from, text)) return;
+#endif
 
         // Intercept channel share messages before they reach the DM ring.
         // Parse [MECK:CH]name|secret_hex, stash as a pending invite, and
@@ -3595,6 +4053,9 @@ protected:
         int8_t snr4 = (int8_t)(snr * 4.0f);
         meck_companion_push_contact_msg(from.id.pub_key, path_len, 0 /*TXT_TYPE_PLAIN*/,
                                          sender_timestamp, snr4, nullptr, 0, text);
+#if CONFIG_MECK_LORAFISH
+        loRaFishOnMessage();   // the pet reacts to every received message
+#endif
     }
 
     // ---- onCommandDataRecv ----
@@ -4407,6 +4868,11 @@ protected:
 
     void onDiscoveredContact(ContactInfo& contact, bool is_new,
                               uint8_t path_len, const uint8_t* path) override {
+#if CONFIG_MECK_LORAFISH
+        // The pet grows on adverts heard while no app is connected (as
+        // LoRagotchi-DX's UITask::onDiscoveredContact).
+        if (!meck_lorafish_app_connected()) loRaFishOnContactAdvert();
+#endif
         // Tell a connected app about the advert, as Meck: the full contact
         // for a new node (PUSH_CODE_NEW_ADVERT), else just the key
         // (PUSH_CODE_ADVERT) so the app refreshes that contact.
@@ -4716,6 +5182,21 @@ protected:
     // — that path handles room-server connection ACKs (not used yet on
     // Meck-P4 but harmless to call and matches upstream).
     ContactInfo* processAck(const uint8_t* data) override {
+#if CONFIG_MECK_LORAFISH
+        {
+            // LoRaGotchi DX: transport ACKs for the ARRIVED and RETURN
+            // messages this node sends for a visiting fish.
+            uint32_t guestHash; memcpy(&guestHash, data, 4);
+            lorafish_lock();
+            const bool arrival = acknowledgeLoRaFishArrival(guestHash);
+            const bool guestReturn = !arrival && acknowledgeLoRaFishGuestReturn(guestHash);
+            lorafish_unlock();
+            if (arrival || guestReturn) {
+                // Let BaseChatMesh consume the ACK and maintain the recipient's route.
+                return lookupContactByPubKey(loragotchiDXGuest.ownerKey, 32);
+            }
+        }
+#endif
         for (int i = 0; i < EXPECTED_ACK_TABLE_SIZE; i++) {
             if (_expected_ack_table[i].expected_ack == 0) continue;
             if (_expected_ack_table[i].acked) continue;  // already processed
@@ -4727,6 +5208,9 @@ protected:
                        i, c ? c->name : "?", trip_ms);
                 // Push to companion app
                 meck_companion_push_send_confirmed(data, (uint32_t)trip_ms);
+#if CONFIG_MECK_LORAFISH
+                loRaFishOnAck();   // the pet notices the delivered message
+#endif
                 return c;
             }
         }

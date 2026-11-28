@@ -158,6 +158,23 @@ menu "Example Configuration"
             - the watch's favourites list and contact-name lookup commands.
             Only for the ESP-Hosted C6 test build with NimBLE switched on.
 
+    config MECK_LORAFISH
+        bool "Meck: LoRaGotchi (aquarium home page, Games > LoRaGotchi)"
+        default n
+        help
+            The LoRaGotchi build: LoRagotchi-DX's virtual pet (Water edition)
+            inside Meck, as the Meck and Meck Watch fish builds.
+            - an aquarium home page between Timezones and Hibernate (Left
+              from the home tiles), drawn in the style of DrToxic's
+              LoRagotchi-Aquarium; a long press cleans the tank, or opens
+              the fish screen when an egg or a new pet is waiting;
+            - LoRaGotchi's menus (stats, DX visits, options) under
+              Games > LoRaGotchi;
+            - joins the #loragotchi-dx channel at boot when a slot is free.
+            The pet's files live on the SD card under /sdcard/meshcore/
+            (lorafish.dat, lorafish.cfg, lfegg0.dat, lfegg1.dat); its DX
+            visit state is in NVS ("lfgdx").
+
     config MECK_USB_DRIVE
         bool
         default y

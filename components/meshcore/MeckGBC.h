@@ -23,6 +23,11 @@ void meck_gbc_show_menu(void);
 // True while the emulator task is running a ROM.
 bool meck_gbc_running(void);
 
+#if CONFIG_MECK_LORAFISH
+// LoRaGotchi build: reopen the Games menu (the fish screen's way back).
+void meck_gbc_reopen_menu(void);
+#endif
+
 #ifdef __cplusplus
 }
 #endif
