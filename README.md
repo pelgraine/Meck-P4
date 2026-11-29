@@ -54,6 +54,7 @@ with a `meshcore` ESP-IDF component added on top.
 - [Web Reader](#web-reader)
 - [Maps](#maps)
 - [Games](#games)
+- [LoRaGotchi](#loragotchi)
 - [Voice Notes](#voice-notes)
 - [Config Export](#config-export)
 - [Config Import](#config-import)
@@ -383,7 +384,7 @@ Tap **`abc`** to switch back to letters.
 
 The two message-composer keyboards (channel and DM compose) have an **emoji key** just to the right of the space bar. Tap it to open a scrollable picker; tap an emoji to insert it and the picker closes, or tap outside the picker to dismiss without inserting.
 
-Emoji render in colour in the picker, inline in messages, and in node and contact names, drawn from a set of Twemoji images baked into the firmware: 195 emoji plus the AU and EE flags as of v0.7.3, which added 93 from the Meck Watch's set (including the everyday red heart, which was previously dropped). Codepoints outside that set fall back to the normal text font. The set is generated from `tools/p4_emoji_registry.txt` by `tools/bake_p4_emoji.py`; sequences joined with ZWJ (for example the pirate flag) are not supported.
+Emoji render in colour in the picker, inline in messages, and in node and contact names, drawn from a set of Twemoji images baked into the firmware: 238 emoji plus the AU and EE flags. v0.7.3 added 93 from the Meck Watch's set (including the everyday red heart, which was previously dropped). 43 more followed: the sea creatures [LoRaGotchi](#loragotchi) uses as visit markers (such as 🦑 and 🪼), and emoji seen in NSW and ACT repeater names. Codepoints outside that set fall back to the normal text font. The set is generated from `tools/p4_emoji_registry.txt` by `tools/bake_p4_emoji.py`; sequences joined with ZWJ (for example the pirate flag) are not supported. The Twemoji graphics are © Twitter and the Twemoji contributors, used under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 -----
 
@@ -1228,6 +1229,22 @@ Sound plays through the speaker at the **volume set in the audio player**. Launc
 
 -----
 
+## LoRaGotchi
+
+<img src="information/Meck%20Docs/images/loragotchi/01-tank-portrait.png" width="200" alt="Mockup: the LoRaGotchi tank page">
+
+**LoRaGotchi** is a virtual pet that lives on your node, in a separate LoRaGotchi build of Meck-P4. It is the Water edition of [LoRagotchi-DX](https://github.com/DarkButterfly85/LoRagotchi-DX), with the tank drawn in the style of DrToxic's [LoRagotchi-Aquarium](https://github.com/DrToxic/LoRagotchi-Aquarium).
+
+- Choose one of 15 water animals (or a Mystery egg) and its colours. It hatches from an egg, grows from fry to elder over a week, and then lays the egg for the next generation.
+- The mesh feeds it: received messages, acknowledgements and adverts count towards meals.
+- It can visit other people's tanks over LoRa, host their pets, and breed with a visitor. Put a sea creature such as 🐟 or 🦑 in your node name to join in.
+- The tank is a home page of its own, between Timezones and Hibernate. Its menus (Stats, DX Visit and Options, including Range Check) are under **Games > LoRaGotchi**, and work with the K270 keys or by touch.
+- While the pet sleeps, message tones stay quiet, except for direct messages from favourites.
+
+The LoRaGotchi build is for the AMOLED LR2021 keyboard board as a Bluetooth companion, and is not yet one of the release builds. The **[LoRaGotchi guide](information/Meck%20Docs/loragotchiguide.md)** covers building it, looking after the pet, visits, every menu, and the credits.
+
+-----
+
 ## Voice Notes
 
 As of v0.9.2, voice notes work: record a short voice message on the P4, send it over LoRa to the **#voice** channel or to one contact, and play the ones you receive. Voice notes use the same format as Meck Watch's 2.4 GHz (SX1280) builds and [Meck Mycelium](#meck-mycelium), so all three can hear each other.
@@ -1620,6 +1637,10 @@ Rate) and the preset row will show “Custom”.
   Bluetooth builds
 - `information/Meck Docs/buildswitchingguide.md` - the menuconfig settings
   for switching between WiFi and Bluetooth builds
+- `components/meshcore/lorafish/` - the LoRaGotchi build's pet, tank art and
+  DX visits (`CONFIG_MECK_LORAFISH`), with its licence notices in `NOTICE.md`
+- `information/Meck Docs/loragotchiguide.md` - the LoRaGotchi guide, with its
+  mockups in `information/Meck Docs/images/loragotchi/`
 - everything else — straight from the upstream LilyGo example tree
 
 The Meck-specific work lives almost entirely in `components/meshcore/`. If
@@ -1809,10 +1830,14 @@ no particular timeframes attached.
 
 ## License
 
-MIT for Meck-specific code. The wider project links libraries with mixed
-licensing including GPL-3.0 (GxEPD2, esp32-audioI2S) and LGPL-2.1
-(Codec2); the combined firmware binary is effectively GPL-3.0 when
-distributed. See the upstream Meck README for the full dependency
-license matrix.
+Meck-P4 is licensed under the **GNU General Public License v3.0** (see `LICENSE`). This covers Meck-P4's own code and the firmware as a whole.
+
+Parts of the project come from other people under their own licences, which still apply to those parts. Their notices are kept with them:
+
+- **MeshCore**, by Scott Powell / rippleradios.com: MIT.
+- **Codec2** (`components/codec2/`): LGPL-2.1.
+- **LoRagotchi-DX** (Robert Rayner / M0YNW and contributors) and **LoRagotchi-Aquarium** (Ashley 'DrToxic' Devine and the LoRagotchi Community Tank contributors), in the LoRaGotchi build: MIT. Their full notices are in [`components/meshcore/lorafish/NOTICE.md`](components/meshcore/lorafish/NOTICE.md).
+- **Twemoji** graphics, © Twitter and the Twemoji contributors: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- LilyGo's drivers and the other libraries under `components/` and `overrides/`: the licence files in their own folders.
 
 The Game Boy emulator adds [Peanut-GB](https://github.com/deltabeard/Peanut-GB) (MIT) and [minigb_apu](https://github.com/deltabeard/minigb_apu) (MIT), both vendored under `components/meshcore/`, and bundles the [µCity](https://github.com/AntonioND/ucity) ROM by Antonio Niño Díaz under GPL-3.0; its source is available at that repository. No commercial Game Boy software is included.

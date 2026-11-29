@@ -1,17 +1,35 @@
 # LoRaGotchi in Meck-P4: notices
 
-The files in this folder (the LoRaGotchi build, `CONFIG_MECK_LORAFISH`) carry
-code and artwork from two MIT-licensed projects. Their notices follow.
+Meck-P4 as a whole is licensed under the GNU General Public License v3.0 (see
+the `LICENSE` file at the top of the repository). The files in this folder (the
+LoRaGotchi build, `CONFIG_MECK_LORAFISH`) carry code and artwork from two
+MIT-licensed projects, and those parts stay under the MIT License. Their notices
+follow.
+
+`LoRaFishP4.cpp` and `LoRaFishP4.h` (the tank page, the fish screen and the
+drawing helpers) are Meck-P4's own.
 
 ## LoRagotchi-DX
 
 The pet engine (`LoRaFish.cpp`), the DX visit code in `LoRaFishMeshState.cpp`
-and `MeckMesh.h`, and the `LoRaFish*`, `LoRaGotchi*`, `LoRagotchi*`,
-`AdvertMenu.h` and `PetResetConfirmation.h` headers are from
+and `MeckMesh.h`, and the other `LoRaFish*` headers (apart from
+`LoRaFishP4.h` and `LoRaFishAquariumArt.h`), the `LoRaGotchi*` and
+`LoRagotchi*` headers, `AdvertMenu.h` and `PetResetConfirmation.h` are from
 [LoRagotchi-DX](https://github.com/DarkButterfly85/LoRagotchi-DX), as carried by
 Meck Watch's fish build, with marked Meck edits. MIT License, Copyright (c) 2026
 Robert Rayner / M0YNW and the LoRagotchi-DX contributors (DrToxic, flackrat,
 pelgraine and others).
+
+The egg, hatching, memorial headstone and glint drawings in
+`LoRaFishAquariumArt.cpp` are smooth redrawings for the P4 of LoRagotchi-DX's
+life art and mesh sparkle.
+
+LoRagotchi-DX's credits list bedtime quiet (`LoRaFishBedtime.h`), the
+power-safe pet save (`LoRaFishSafeSave.h`, also used by `LoRaFishIdentity.h`)
+Range Check (`LoRaFishRangeCheck.h`) and the RF monitor, whose statistics
+(`LoRaFishRfStats.h`) feed mesh weather here, as taken from or inspired by **LODESTAR ORION**, by Aries
+Thorne and Todd Steinhauer, with Wolf Reactive Systems / FEAR REACTIVE, used
+with the authors' permission.
 
 ```
 MIT License
