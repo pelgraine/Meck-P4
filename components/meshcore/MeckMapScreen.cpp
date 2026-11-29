@@ -27,6 +27,7 @@
 #include <math.h>
 #include <sys/stat.h>
 
+#include "sdkconfig.h"
 #include "lvgl.h"
 #include "esp_log.h"
 #include "t_display_p4_driver.h"
@@ -1223,12 +1224,26 @@ static lv_obj_t* make_toolbar_button(lv_obj_t* parent, int x, int y,
     return btn;
 }
 
+#if CONFIG_MECK_LORAFISH
+static void on_map_screen_unloaded(lv_event_t* e) {
+    (void)e;
+    lv_image_cache_drop(NULL);
+}
+#endif
+
 static void create_map_screen(void) {
     if (scr_map) return;  // idempotent
 
     scr_map = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(scr_map, lv_color_black(), 0);
     lv_obj_clear_flag(scr_map, LV_OBJ_FLAG_SCROLLABLE);
+#if CONFIG_MECK_LORAFISH
+    // LoRaGotchi build: when the map screen is left (any way out), empty
+    // LVGL's decoded-picture store so the map tiles' PSRAM (up to about
+    // 2.7 MB) is free for the aquarium page. Tiles are decoded again from
+    // the SD card the next time the map is shown.
+    lv_obj_add_event_cb(scr_map, on_map_screen_unloaded, LV_EVENT_SCREEN_UNLOADED, NULL);
+#endif
 
     // Use the compile-time panel dimensions (from the LilyGo driver
     // headers, brought in transitively). lv_obj_get_width/height on
