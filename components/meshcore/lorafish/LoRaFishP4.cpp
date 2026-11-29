@@ -218,6 +218,23 @@ extern "C" void lorafish_app_service(void) {
         s_menu_dirty = true;
     }
     if (loRaFishLoop(true, s_tank_visible, s_menu_visible)) s_came_home = true;
+
+    // TEMPORARY memory check (fish build only): every 3 s, the chip's own RAM
+    // (free / largest block / lowest ever), the DMA-capable part of it, PSRAM,
+    // and whether the tank or fish screen is being drawn.
+    static uint32_t s_mem_next = 0;
+    const uint32_t t = now_ms();
+    if ((int32_t)(t - s_mem_next) >= 0) {
+        s_mem_next = t + 3000;
+        printf("LoRaFish mem: int free=%u big=%u min=%u | dma free=%u big=%u | psram free=%u | tank=%d menu=%d\n",
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+               (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA),
+               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA),
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+               (int)s_tank_visible, (int)s_menu_visible);
+    }
 }
 
 extern "C" void lorafish_app_flush(void) { loRaFishFlush(); }

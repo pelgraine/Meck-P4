@@ -208,3 +208,50 @@ cross_mark 274c
 warning 26a0
 poop 1f4a9
 flag_ee 1f1ea-1f1ea
+#
+# --- LoRaGotchi build: sea creatures (E's list, Nov 2026) ---
+fish 1f41f
+tropical_fish 1f420
+blowfish 1f421
+spouting_whale 1f433
+seal 1f9ad
+shrimp 1f990
+squid 1f991
+lobster 1f99e
+crab 1f980
+octopus 1f419
+jellyfish 1fabc
+spiral_shell 1f41a
+sweat_droplets 1f4a6
+#
+# --- MeshSydney NSW & ACT repeater owners list (PDF, Nov 2026) ---
+books 1f4da
+gear 2699
+question 2753
+magnifier 1f50d
+speech_balloon 1f4ac
+stopwatch 23f1
+crystal_ball 1f52e
+national_park 1f3de
+zombie 1f9df
+lock 1f512
+chicken 1f414
+screwdriver 1fa9b
+alarm_clock 23f0
+basketball 1f3c0
+maple_leaf 1f341
+pill 1f48a
+balloon 1f388
+water_wave 1f30a
+compass 1f9ed
+merperson 1f9dc
+nerd_face 1f913
+ringed_planet 1fa90
+deciduous_tree 1f333
+beginner 1f530
+hut 1f6d6
+ghost 1f47b
+banana 1f34c
+surfer 1f3c4
+left_right_arrow 2194
+luggage 1f9f3
