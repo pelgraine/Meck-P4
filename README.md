@@ -1237,11 +1237,11 @@ Sound plays through the speaker at the **volume set in the audio player**. Launc
 
 - Choose one of 15 water animals (or a Mystery egg) and its colours. It hatches from an egg, grows from fry to elder over a week, and then lays the egg for the next generation.
 - The mesh feeds it: received messages, acknowledgements and adverts count towards meals.
-- It can visit other people's tanks over LoRa, host their pets, and breed with a visitor. Put a sea creature such as 🐟 or 🦑 in your node name to join in.
-- The tank is a home page of its own, between Timezones and Hibernate. Its menus (Stats, DX Visit and Options, including Range Check) are under **Games > LoRaGotchi**, and work with the K270 keys or by touch.
+- It can visit other people's tanks over LoRa, host their pets, and breed with a visitor. Include a water themed emoji (🐟 🐠 🐡 🦈 🐬 🐳 🐋 🦭 🦐 🦑 🦞 🦀 🐙 🪼 🐚 💦 ) in your node name to join in and be recognised by other LoRaGotchi nodes.
+- The tank is a home page of its own, between Timezones and Hibernate (press the left arrow on the keyboard or swipe left from the hope tiles peage to reach it). Its menus (Stats, DX Visit and Options, including Range Check) are under **Games > LoRaGotchi**, and work with the K270 keys or by touch.
 - While the pet sleeps, message tones stay quiet, except for direct messages from favourites.
 
-The LoRaGotchi build is for the AMOLED LR2021 keyboard board as a Bluetooth companion, and is not yet one of the release builds. The **[LoRaGotchi guide](information/Meck%20Docs/loragotchiguide.md)** covers building it, looking after the pet, visits, every menu, and the credits.
+The LoRaGotchi build is in Meck P4 v0.9.3 onwards as a Bluetooth companion, currently only for the AMOLED LR2021 (both keyboard and without). The **[LoRaGotchi guide](information/Meck%20Docs/loragotchiguide.md)** covers building it, looking after the pet, visits, every menu, and the credits.
 
 -----
 
