@@ -188,7 +188,7 @@ static bool isValidClientRepeatFreq(uint32_t f) {
 // draws the P4's tank and fish screen. The hello reply gains a last byte,
 // flags (1 = this node has LoRaGotchi); older watch apps ignore it.
 #define CMD_WATCH_FISH_PAGE           0x78  // [what: 0 tank, 1 fish screen][start item] -> RESP_CODE_WATCH_FISH_PAGE
-#define CMD_WATCH_FISH_INPUT          0x79  // [kind: 0 key, 1 open fish screen, 2 tank hold][key] -> RESP_CODE_WATCH_FISH_INPUT
+#define CMD_WATCH_FISH_INPUT          0x79  // [kind: 0 key, 1 open fish screen, 2 tank hold, 3 page (key 1 next, 0 previous)][key] -> RESP_CODE_WATCH_FISH_INPUT
 #define RESP_CODE_WATCH_FISH_PAGE     0x68  // see loRaFishWatchPage (LoRaFish.cpp)
 #define RESP_CODE_WATCH_FISH_INPUT    0x69  // [result: 0 stay, 1 exit, 2 home (tank), 3 open fish screen]
 #define WATCH_FLAG_LORAGOTCHI         0x01

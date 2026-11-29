@@ -4909,7 +4909,8 @@ void loRaFishSetWatchDriving(bool on) {
 }
 
 // A watch button. kind 0: a fish screen key (LoRaFishKey 0-5); kind 1: open
-// the fish screen; kind 2: long press on the tank. Returns LORAFISH_MENU_STAY,
+// the fish screen; kind 2: long press on the tank; kind 3: change main page
+// as a sideways swipe (key 1 next, 0 previous). Returns LORAFISH_MENU_STAY,
 // _EXIT or _HOME, or 3 when a long press on the tank needs the fish screen.
 int loRaFishWatchInput(uint8_t kind, uint8_t key) {
   int r = LORAFISH_MENU_STAY;
@@ -4923,6 +4924,9 @@ int loRaFishWatchInput(uint8_t kind, uint8_t key) {
       break;
     case 2:
       if (loRaFishAquariumHold()) r = 3;
+      break;
+    case 3:
+      r = loRaFishMenuSwipe(key ? -1 : 1, 0);
       break;
     default:
       break;
