@@ -440,6 +440,115 @@ public:
 static P4View menu_display(false, true);    // menus, fish screen (Games > LoRaGotchi)
 static P4View tank_display(true, false);    // aquarium home page (scenery drawn first)
 
+// ---- Meck Garmin: a view that records instead of drawing --------------------
+// The watch draws the tank and the fish screen itself. This view is passed to
+// the same drawing code as the P4's own views and keeps a list of what that
+// code asked for: lines of text (position, colour role), the animals (with
+// their colours already worked out), the egg and the memorial. Shapes,
+// bubbles and glints are not recorded. Sizes follow LoRaGotchi's 6x8 font.
+class WatchCapture : public DisplayDriver {
+public:
+  enum Kind : uint8_t { Text = 1, Creature = 2, Egg = 3, Memorial = 4 };
+  struct Item {
+    uint8_t kind;
+    int16_t x, y;
+    uint8_t a;              // text: colour role; creature: right | stage << 1; egg: progress; memorial: variant
+    uint16_t b, c, d;       // creature: species, body, fins (eyes in e); egg: tint, mystery, hatch + 1; memorial: ornament
+    uint16_t e;
+    char text[32];
+  };
+  static constexpr int kMax = 40;
+  Item items[kMax];
+  int count = 0;
+  WatchCapture() : DisplayDriver(128, 64) {}
+  void reset() { count = 0; _color = UIColor::primary_txt; _size = 1; _cx = _cy = 0; _last = -1; }
+  bool supportsColor() const override { return true; }
+  bool isOn() override { return true; }
+  void turnOn() override {}
+  void turnOff() override {}
+  void clear() override {}
+  void startFrame(ColorVal bkg = UIColor::window_bkg) override { (void)bkg; _color = UIColor::primary_txt; _size = 1; }
+  void setTextSize(int sz) override { _size = sz < 1 ? 1 : sz; }
+  void setColor(ColorVal c) override { _color = c; }
+  void setCursor(int x, int y) override { _cx = x; _cy = y; }
+  void print(const char* str) override {
+    if (!str || !str[0]) return;
+    const int w = (int)getTextWidth(str);
+    // A print that carries on the previous one on the same line joins it.
+    if (_last >= 0 && items[_last].y == _cy && _lastEnd == _cx && items[_last].a == role()) {
+      append(items[_last].text, str);
+    } else if (count < kMax) {
+      Item& it = items[count];
+      it = Item{};
+      it.kind = Text; it.x = (int16_t)_cx; it.y = (int16_t)_cy; it.a = role();
+      append(it.text, str);
+      _last = count++;
+    }
+    _cx += w;
+    _lastEnd = _cx;
+  }
+  void fillRect(int x, int y, int w, int h) override { (void)x; (void)y; (void)w; (void)h; }
+  void drawRect(int x, int y, int w, int h) override { (void)x; (void)y; (void)w; (void)h; }
+  void drawXbm(int x, int y, const uint8_t* bits, int w, int h) override { (void)x; (void)y; (void)bits; (void)w; (void)h; }
+  uint16_t getTextWidth(const char* str) override { return (uint16_t)(str ? strlen(str) * 6 * _size : 0); }
+  bool drawCreature(int x, int y, bool right, uint8_t stage, uint16_t species,
+                    ColorVal body, ColorVal fins, ColorVal eyes) override {
+    if (count >= kMax) return true;
+    Item& it = items[count++];
+    it = Item{};
+    it.kind = Creature; it.x = (int16_t)x; it.y = (int16_t)y;
+    it.a = (uint8_t)((right ? 1 : 0) | ((stage & 7) << 1));
+    it.b = species; it.c = body; it.d = fins; it.e = eyes;
+    _last = -1;
+    return true;
+  }
+  void drawBubble(int x, int y, int size) override { (void)x; (void)y; (void)size; }
+  bool drawEgg(int cx, int topY, uint16_t tint, unsigned progress, bool mystery, int hatchPhase) override {
+    if (count >= kMax) return true;
+    Item& it = items[count++];
+    it = Item{};
+    it.kind = Egg; it.x = (int16_t)cx; it.y = (int16_t)topY;
+    it.a = (uint8_t)(progress > 100 ? 100 : progress);
+    it.b = tint; it.c = mystery ? 1 : 0; it.d = (uint16_t)(hatchPhase + 1);
+    _last = -1;
+    return true;
+  }
+  bool drawMemorial(int cx, int topY, unsigned variant, uint16_t ornament) override {
+    if (count >= kMax) return true;
+    Item& it = items[count++];
+    it = Item{};
+    it.kind = Memorial; it.x = (int16_t)cx; it.y = (int16_t)topY;
+    it.a = (uint8_t)variant; it.b = ornament;
+    _last = -1;
+    return true;
+  }
+  void drawGlint(int x, int y, bool big) override { (void)x; (void)y; (void)big; }
+  void endFrame() override {}
+private:
+  ColorVal _color = 0xFFFF;
+  int _size = 1, _cx = 0, _cy = 0, _last = -1, _lastEnd = 0;
+  uint8_t role() const {
+    if (_color == UIColor::primary_txt) return 0;
+    if (_color == UIColor::secondary_txt) return 1;
+    return 2;
+  }
+  // Add str to dst (31 bytes at most), never cutting a UTF-8 character.
+  static void append(char* dst, const char* str) {
+    size_t n = strlen(dst);
+    for (const char* p = str; *p && n < 31; ) {
+      size_t len = 1;
+      const unsigned char c = (unsigned char)*p;
+      if (c >= 0xF0) len = 4; else if (c >= 0xE0) len = 3; else if (c >= 0xC0) len = 2;
+      if (n + len > 31) break;
+      memcpy(dst + n, p, len);
+      n += len;
+      p += len;
+    }
+    dst[n] = 0;
+  }
+};
+static WatchCapture watch_capture;
+
 // One line of hint text at the foot of the fish screen.
 static void drawFooterHint(const char* left, const char* right, ColorVal color) {
   if (!menu_display.bound()) return;
@@ -457,9 +566,13 @@ static int8_t loRaFishMeckOffsetQuarters() {
   P4NodePrefs* p = meck_get_instance() ? the_mesh.getNodePrefs() : nullptr;
   return p ? (int8_t)(p->utc_offset_hours * 4) : 0;
 }
+// Meck Garmin (CONFIG_MECK_BLE_GARMIN): true while the watch is showing the
+// fish screen (loRaFishSetWatchDriving). The watch leaves out Firmware theme
+// (Display row 2), Game rendering (Display row 4) and Range Check (Options).
+static bool s_watchDriving = false;
 // Display menu rows left out in Meck: screen timeout (0), brightness (1).
 static bool loRaFishDisplayOptionHidden(uint8_t row) {
-  return row == 0 || row == 1;
+  return row == 0 || row == 1 || (s_watchDriving && (row == 2 || row == 4));
 }
 // Schedule page fields: Sleep and Wake only (no UTC offset row).
 static constexpr uint8_t LORAFISH_TIME_FIELDS = 2;
@@ -2841,7 +2954,8 @@ static bool loRaFishWatchHidesOption(LoRaFishOption option) {
 #if defined(LORAFISH_NO_GNSS_PAGE)
   // Meck: GNSS monitor is left out (Meck has its own), and the Guess game, as
   // in the earlier Meck fish builds. The RF row opens Range Check on Meck-P4.
-  return option == LoRaFishOption::GNSS || option == LoRaFishOption::Guess;
+  return option == LoRaFishOption::GNSS || option == LoRaFishOption::Guess ||
+         (s_watchDriving && option == LoRaFishOption::RF);   // Meck Garmin: no Range Check
 #else
   (void)option;
   return false;
@@ -4777,6 +4891,164 @@ int loRaFishMenuKey(LoRaFishKey key) {
     case LoRaFishKey::Back:  return back();
   }
   return LORAFISH_MENU_STAY;
+}
+
+// =============================================================================
+// Meck Garmin: the watch shows the tank and the fish screen itself
+// (meck_task, from MeckCompanion's watch commands; they take the fish lock).
+// =============================================================================
+
+// The watch is (or isn't) showing the fish screen. While it is, the rows the
+// watch leaves out are hidden, and a highlight on one of them moves on.
+void loRaFishSetWatchDriving(bool on) {
+  lorafish_lock();
+  const bool was = s_watchDriving;
+  s_watchDriving = on;
+  if (on && !was && loRaFishDisplayOptionHidden(loRaFishDisplayOption)) stepDisplayOption(false);
+  lorafish_unlock();
+}
+
+// A watch button. kind 0: a fish screen key (LoRaFishKey 0-5); kind 1: open
+// the fish screen; kind 2: long press on the tank. Returns LORAFISH_MENU_STAY,
+// _EXIT or _HOME, or 3 when a long press on the tank needs the fish screen.
+int loRaFishWatchInput(uint8_t kind, uint8_t key) {
+  int r = LORAFISH_MENU_STAY;
+  lorafish_lock();
+  switch (kind) {
+    case 0:
+      if (key <= (uint8_t)LoRaFishKey::Back) r = loRaFishMenuKey((LoRaFishKey)key);
+      break;
+    case 1:
+      loRaFishOpenMenu();
+      break;
+    case 2:
+      if (loRaFishAquariumHold()) r = 3;
+      break;
+    default:
+      break;
+  }
+  lorafish_unlock();
+  return r;
+}
+
+// One page for the watch: what 0 = the tank, 1 = the fish screen. start = 0
+// records the page afresh; later calls carry on from item `start` of the same
+// recording. Writes [what][start][total][flags][page][poop][cleanPct][feedPct]
+// then as many items as fit in max bytes:
+//   1 text      [1][x][y][role][len][utf-8 bytes]
+//   2 animal    [2][x][y][right | stage << 1][species:2][body:2][fins:2][eyes:2]
+//   3 egg       [3][x][topY][progress][tint:2][mystery][hatch + 1]
+//   4 memorial  [4][x][topY][variant][ornament:2]
+//   5 alert     [5][len][utf-8 bytes]   (first, while a pop-up message shows)
+// Positions are LoRaGotchi page pixels (128 x 64), sent as signed bytes.
+// Colours are RGB565, low byte first. flags: 1 the tank needs the fish
+// screen (egg adoption or new pet setup), 2 asleep, 4 cleaning, 8 feeding,
+// 16 the pet is away on a visit. Returns the bytes written.
+int loRaFishWatchPage(uint8_t what, uint8_t start, uint8_t* out, int max) {
+  static uint8_t s_what = 0xFF;
+  static char s_alert[80];
+  if (!out || max < 8) return 0;
+  lorafish_lock();
+  WatchCapture& cap = watch_capture;
+  if (start == 0 || s_what != what) {
+    start = 0;
+    s_what = what;
+    cap.reset();
+    s_alert[0] = 0;
+    if (!lorafish_host_toast_copy(s_alert, sizeof(s_alert))) s_alert[0] = 0;
+    if (what == 0) {
+      if (loRaFishTankNeedsMenu()) {
+        // The prompt the P4 shows over its tank (drawSetupPrompt), recorded.
+        const char* title = loRaFishAdoptionEligible ? "AQUARIUM EGGS"
+            : loRaFishNeedsPetSetup ? "CHOOSE WATER PET" : "NEW FISH";
+        cap.setCursor(0, 0);
+        cap.print(title);
+        drawLoRaFishEggSprite(cap, cap.width() / 2, 22);
+      } else {
+        drawTankPage(cap);
+      }
+    } else {
+      ensureMenuPage();
+      drawLoRaFish(cap, s_task);
+    }
+  }
+  uint8_t flags = 0;
+  if (loRaFishTankNeedsMenu()) flags |= 1;
+  if (loRaFishIsSleeping()) flags |= 2;
+  if (loRaFishCleaning) flags |= 4;
+  if (loRaFishFeeding) flags |= 8;
+  if (loragotchiDXHome.away || loragotchiDXHome.committing) flags |= 16;
+  const unsigned long now = millis();
+  unsigned cleanPct = 0, feedPct = 0;
+  if (loRaFishCleaning) {
+    const unsigned long e = now - loRaFishCleaningStarted;
+    cleanPct = e >= LORAFISH_CLEAN_MS ? 100 : (unsigned)(e * 100UL / LORAFISH_CLEAN_MS);
+  }
+  if (loRaFishFeeding) {
+    const unsigned long e = now - loRaFishFeedStarted;
+    feedPct = e >= LORAFISH_FEED_DONE_MS ? 100 : (unsigned)(e * 100UL / LORAFISH_FEED_DONE_MS);
+  }
+  int i = 0;
+  out[i++] = what;
+  out[i++] = start;
+  out[i++] = (uint8_t)cap.count;
+  out[i++] = flags;
+  out[i++] = loRaFishPage;
+  out[i++] = loRaFishPoopCount;
+  out[i++] = (uint8_t)cleanPct;
+  out[i++] = (uint8_t)feedPct;
+  auto s8 = [](int v) -> uint8_t { return (uint8_t)(int8_t)(v < -128 ? -128 : (v > 127 ? 127 : v)); };
+  if (start == 0 && s_alert[0]) {
+    const int n = (int)strlen(s_alert);
+    if (i + 2 + n <= max) { out[i++] = 5; out[i++] = (uint8_t)n; memcpy(out + i, s_alert, n); i += n; }
+  }
+  for (int k = start; k < cap.count; ++k) {
+    const WatchCapture::Item& it = cap.items[k];
+    int need = 0;
+    switch (it.kind) {
+      case WatchCapture::Text: need = 5 + (int)strlen(it.text); break;
+      case WatchCapture::Creature: need = 12; break;
+      case WatchCapture::Egg: need = 8; break;
+      case WatchCapture::Memorial: need = 6; break;
+      default: need = 0; break;
+    }
+    if (need == 0) continue;
+    if (i + need > max) break;
+    out[i++] = it.kind;
+    out[i++] = s8(it.x);
+    out[i++] = s8(it.y);
+    switch (it.kind) {
+      case WatchCapture::Text: {
+        const int n = (int)strlen(it.text);
+        out[i++] = it.a;
+        out[i++] = (uint8_t)n;
+        memcpy(out + i, it.text, n);
+        i += n;
+        break;
+      }
+      case WatchCapture::Creature:
+        out[i++] = it.a;
+        out[i++] = (uint8_t)(it.b & 0xFF); out[i++] = (uint8_t)(it.b >> 8);
+        out[i++] = (uint8_t)(it.c & 0xFF); out[i++] = (uint8_t)(it.c >> 8);
+        out[i++] = (uint8_t)(it.d & 0xFF); out[i++] = (uint8_t)(it.d >> 8);
+        out[i++] = (uint8_t)(it.e & 0xFF); out[i++] = (uint8_t)(it.e >> 8);
+        break;
+      case WatchCapture::Egg:
+        out[i++] = it.a;
+        out[i++] = (uint8_t)(it.b & 0xFF); out[i++] = (uint8_t)(it.b >> 8);
+        out[i++] = (uint8_t)it.c;
+        out[i++] = (uint8_t)it.d;
+        break;
+      case WatchCapture::Memorial:
+        out[i++] = it.a;
+        out[i++] = (uint8_t)(it.b & 0xFF); out[i++] = (uint8_t)(it.b >> 8);
+        break;
+      default:
+        break;
+    }
+  }
+  lorafish_unlock();
+  return i;
 }
 
 #endif  // CONFIG_MECK_LORAFISH

@@ -133,6 +133,18 @@ extern "C" void lorafish_host_toast(const char* text, int ms) {
 extern "C" bool lorafish_host_toast_showing(void) {
     return (int32_t)(s_toast_until - now_ms()) > 0;
 }
+extern "C" bool lorafish_host_toast_copy(char* out, size_t size) {
+    if (!out || size == 0) return false;
+    bool showing;
+    taskENTER_CRITICAL(&s_toast_mux);
+    showing = (int32_t)(s_toast_until - now_ms()) > 0;
+    if (showing) {
+        strncpy(out, s_toast_text, size - 1);
+        out[size - 1] = 0;
+    }
+    taskEXIT_CRITICAL(&s_toast_mux);
+    return showing;
+}
 
 static void toast_service() {
     if (s_toast_new) {
@@ -197,6 +209,16 @@ static volatile bool s_menu_dirty = false;                  // redraw the fish s
 // What is on screen (LVGL task -> meck_task).
 static volatile bool s_tank_visible = false;
 static volatile bool s_menu_visible = false;
+// What the Meck Garmin watch shows (meck_task only): until when, ms.
+static uint32_t s_watch_tank_until = 0;
+static uint32_t s_watch_menu_until = 0;
+static bool s_watch_driving = false;
+
+extern "C" void lorafish_watch_showing(bool tank, bool menu) {
+    const uint32_t until = now_ms() + 3000;
+    if (tank) s_watch_tank_until = until;
+    if (menu) s_watch_menu_until = until;
+}
 
 // ---- Bedtime quiet ----------------------------------------------------------------
 static volatile bool s_pet_asleep = false;
@@ -235,7 +257,16 @@ extern "C" void lorafish_app_service(void) {
         if (r != LORAFISH_MENU_STAY) s_menu_result = r;
         s_menu_dirty = true;
     }
-    if (loRaFishLoop(true, s_tank_visible, s_menu_visible)) s_came_home = true;
+    // The watch counts as a screen: feeding shows on its tank, and the fish
+    // screen rules (egg adoption, reset confirmation) apply while it shows them.
+    const uint32_t tnow = now_ms();
+    const bool watch_tank = (int32_t)(s_watch_tank_until - tnow) > 0;
+    const bool watch_menu = (int32_t)(s_watch_menu_until - tnow) > 0;
+    if (watch_menu != s_watch_driving) {
+        s_watch_driving = watch_menu;
+        loRaFishSetWatchDriving(watch_menu);
+    }
+    if (loRaFishLoop(true, s_tank_visible || watch_tank, s_menu_visible || watch_menu)) s_came_home = true;
     s_pet_asleep = loRaFishPetSleeping();
 
     // TEMPORARY memory check (fish build only): every 3 s, the chip's own RAM

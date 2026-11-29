@@ -13,6 +13,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <helpers/TxtDataHelpers.h>
+#if MECK_BLE_GARMIN && CONFIG_MECK_LORAFISH
+#include "LoRaFish.h"
+#include "LoRaFishP4.h"
+#endif
 
 // strncpy with guaranteed NUL termination (replaces strzcpy)
 static void strzcpy(char* dest, const char* src, size_t n) {
@@ -180,6 +184,14 @@ static bool isValidClientRepeatFreq(uint32_t f) {
 #define RESP_CODE_WATCH_FAV           0x66  // [n][count] then, if n < count: [type][last_advert:4][pubkey:32][name]
 #define RESP_CODE_WATCH_RESOLVE       0x67  // [plen][prefix][name] (no name = not found)
 #define WATCH_EXT_VER                 1
+// Meck Garmin LoRaGotchi (Garmin builds with CONFIG_MECK_LORAFISH): the watch
+// draws the P4's tank and fish screen. The hello reply gains a last byte,
+// flags (1 = this node has LoRaGotchi); older watch apps ignore it.
+#define CMD_WATCH_FISH_PAGE           0x78  // [what: 0 tank, 1 fish screen][start item] -> RESP_CODE_WATCH_FISH_PAGE
+#define CMD_WATCH_FISH_INPUT          0x79  // [kind: 0 key, 1 open fish screen, 2 tank hold][key] -> RESP_CODE_WATCH_FISH_INPUT
+#define RESP_CODE_WATCH_FISH_PAGE     0x68  // see loRaFishWatchPage (LoRaFish.cpp)
+#define RESP_CODE_WATCH_FISH_INPUT    0x69  // [result: 0 stay, 1 exit, 2 home (tank), 3 open fish screen]
+#define WATCH_FLAG_LORAGOTCHI         0x01
 #endif
 
 // ---- Repeater admin commands (over-the-mesh login + status + session) ----
@@ -1478,6 +1490,11 @@ void MeckCompanion::handleCmdFrame(size_t len) {
         _out[i++] = CANNED_MSG_SLOTS;
         _out[i++] = prefs->path_hash_mode + 1;   // bytes per hop in hop lists
         _out[i++] = Meck::SCOPE_COUNT;
+#if CONFIG_MECK_LORAFISH
+        _out[i++] = WATCH_FLAG_LORAGOTCHI;
+#else
+        _out[i++] = 0;
+#endif
         _serial->writeFrame(_out, i);
         return;
     }
@@ -1623,6 +1640,32 @@ void MeckCompanion::handleCmdFrame(size_t len) {
         }
         return;
     }
+
+#if CONFIG_MECK_LORAFISH
+    // ---- CMD_WATCH_FISH_PAGE (0x78) ---- the tank or the fish screen, as
+    // items the watch draws itself. Asking also marks it as showing that page.
+    if (cmd == CMD_WATCH_FISH_PAGE && len >= 3) {
+        const uint8_t what = _cmd[1] ? 1 : 0;
+        lorafish_watch_showing(what == 0, what == 1);
+        int i = 0;
+        _out[i++] = RESP_CODE_WATCH_FISH_PAGE;
+        i += loRaFishWatchPage(what, _cmd[2], &_out[i], MAX_FRAME_SIZE - i);
+        _serial->writeFrame(_out, i);
+        return;
+    }
+
+    // ---- CMD_WATCH_FISH_INPUT (0x79) ---- a watch button on the tank or the
+    // fish screen (keys as the K270 on the fish screen: 0 left, 1 right, 2 up,
+    // 3 down, 4 enter, 5 back).
+    if (cmd == CMD_WATCH_FISH_INPUT && len >= 3) {
+        const int r = loRaFishWatchInput(_cmd[1], _cmd[2]);
+        int i = 0;
+        _out[i++] = RESP_CODE_WATCH_FISH_INPUT;
+        _out[i++] = (uint8_t)r;
+        _serial->writeFrame(_out, i);
+        return;
+    }
+#endif
 #endif
 
     // ---- Unhandled command ----

@@ -53,4 +53,10 @@ int  loRaFishMenuSwipe(int dx, int dy);
 int  loRaFishMenuHold();
 int  loRaFishMenuKey(LoRaFishKey key);
 
+// Meck Garmin: the watch shows the tank and the fish screen itself (meck_task;
+// these take the fish lock). See LoRaFish.cpp for the page format.
+void loRaFishSetWatchDriving(bool on);
+int  loRaFishWatchInput(uint8_t kind, uint8_t key);
+int  loRaFishWatchPage(uint8_t what, uint8_t start, uint8_t* out, int max);
+
 #endif  // CONFIG_MECK_LORAFISH

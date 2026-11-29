@@ -11,6 +11,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <stddef.h>
 
 // An RGB565 canvas the pet draws on, and where its virtual page sits on it.
 struct LoRaFishP4Surface {
@@ -42,6 +43,11 @@ int      lorafish_host_unread_count(void);
 uint16_t lorafish_host_battery_mv(void);
 void     lorafish_host_toast(const char* text, int ms);
 bool     lorafish_host_toast_showing(void);
+// Meck Garmin: copy the pop-up message showing now; false when none is.
+bool     lorafish_host_toast_copy(char* out, size_t size);
+// Meck Garmin: the watch is showing the tank (tank) or the fish screen (menu).
+// Each call holds for 3 seconds; the watch asks again while it shows them.
+void     lorafish_watch_showing(bool tank, bool menu);
 
 // ---- MeckUI.cpp hooks (LVGL task) ----
 // Build the aquarium on its home page (a tileview tile); called once from the
