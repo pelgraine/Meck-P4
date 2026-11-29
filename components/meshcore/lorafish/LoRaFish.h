@@ -34,6 +34,8 @@ void loRaFishFlush();             // save the pet before a power-off
 void loRaFishOnMessage();        // a text message arrived
 void loRaFishOnContactAdvert();  // an advert from a contact was heard
 void loRaFishOnAck();            // a DM this node sent was acknowledged
+void loRaFishOnControlData(const uint8_t* payload, int len);   // Range Check replies
+bool loRaFishPetSleeping();      // the pet is asleep (Sleep/Wake hours): bedtime quiet
 
 // Draw onto a canvas surface; return milliseconds until the next frame.
 int  loRaFishRenderAquarium(LoRaFishP4Surface* s);

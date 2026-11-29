@@ -17075,7 +17075,12 @@ static void ui_update_timer_cb(lv_timer_t *t) {
             // Tone trigger: unread count just increased for this channel
             if (unread > prev_unread[i] && nprefs) {
                 uint8_t notif = nprefs->channel_notif[i];
+#if CONFIG_MECK_LORAFISH
+                // Bedtime quiet: while the LoRaGotchi sleeps, channel tones stay silent.
+                if (notif != 2 && g_notif_sounds.hasSoundForChannel(i) && lorafish_channel_tone_allowed()) {
+#else
                 if (notif != 2 && g_notif_sounds.hasSoundForChannel(i)) {
+#endif
                     // Don't interrupt active audio playback
                     MeckAudioState audio_st = meck_audio_get_state();
                     if (audio_st != MECK_AUDIO_STATE_PLAYING &&
@@ -17108,7 +17113,13 @@ static void ui_update_timer_cb(lv_timer_t *t) {
             lv_label_set_text(lbl_picker_dm_unread, "");
         }
         // Tone trigger: DM unread count just increased
+#if CONFIG_MECK_LORAFISH
+        // Bedtime quiet: while the LoRaGotchi sleeps, only a favourite's DM gets its tone.
+        const bool dm_tone_ok = lorafish_dm_tone_allowed();
+        if (dm_unread > prev_dm_unread && g_notif_sounds.hasSoundForChannel(0xFF) && dm_tone_ok) {
+#else
         if (dm_unread > prev_dm_unread && g_notif_sounds.hasSoundForChannel(0xFF)) {
+#endif
             MeckAudioState audio_st = meck_audio_get_state();
             if (audio_st != MECK_AUDIO_STATE_PLAYING &&
                 audio_st != MECK_AUDIO_STATE_PAUSED) {
@@ -22258,6 +22269,8 @@ static void meck_p4kbd_poll(lv_timer_t *t) {
         lorafish_ui_menu_key(key);
         return;
     }
+    // Aquarium page: Enter opens the Choose Water Pet / egg prompt when it shows.
+    if (key == LV_KEY_ENTER && meck_ui_lorafish_page_showing() && lorafish_ui_tank_enter()) return;
 #endif
 
     // K270 microphone/record key: on the Voice screens it starts and stops a

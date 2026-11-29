@@ -21,11 +21,17 @@
 #include "LoRaFishSpecies.h"
 #include "LoRaFishArrival.h"
 #include "LoRaFishCommit.h"
+#include "LoRaFishRfStats.h"
+extern LoRaFishRfStats::Window* lorafish_rf_stats;
 
 extern float lorafish_last_rssi;
 extern float lorafish_last_snr;
 extern unsigned long lorafish_last_rf_ms;
 extern uint32_t lorafish_rf_sample_seq;
+// RF Monitor+ packet counts (LoRagotchi-DX v1.2.0), used here only for the pet's
+// "mesh weather" sparkle. In PSRAM (nullptr until the first packet); fed from
+// logRxRaw on meck_task and read by the tank drawing, both under the fish lock.
+void lorafish_rf_stats_record(uint32_t now, const uint8_t* raw, int len);
 
 struct LoRaGotchiDXHomeState {
   bool pending=false, committing=false, away=false, returned=false;

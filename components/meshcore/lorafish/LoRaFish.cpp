@@ -56,6 +56,11 @@
 #include "LoRaFishHappiness.h"
 #include "LoRaFishText.h"
 #include "LoRaFishColour.h"
+#include "LoRaFishSafeSave.h"
+#include "LoRaFishIdentity.h"
+#include "LoRaFishLifeArt.h"
+#include "LoRaFishMeshWeather.h"
+#include "LoRaFishRangeCheck.h"
 #include "LoRaFishSpecies.h"
 #include "LoRaFishEgg.h"
 #include "LoRagotchiChannelStatus.h"
@@ -173,6 +178,18 @@ struct LoRaFishSDFS {
     struct stat st;
     return stat(full, &st) == 0;
   }
+  // For LoRaFishSafeSave (v1.2.0 power-safe pet save).
+  bool remove(const char* path) {
+    char full[96];
+    fullPath(full, sizeof(full), path);
+    return ::remove(full) == 0;
+  }
+  bool rename(const char* from, const char* to) {
+    char a[96], b[96];
+    fullPath(a, sizeof(a), from);
+    fullPath(b, sizeof(b), to);
+    return ::rename(a, b) == 0;
+  }
 };
 static LoRaFishSDFS SPIFFS;
 
@@ -235,6 +252,14 @@ public:
                             ColorVal body, ColorVal fins, ColorVal eyes) { return false; }
   // Meck-P4: one small bubble (the watch drew a 2 or 3 pixel square).
   virtual void drawBubble(int x, int y, int size) { drawRect(x, y, size, size); }
+  // Meck-P4: the life art drawn smooth (LoRagotchi-DX v1.2.0 egg / memorial);
+  // false = not handled here, the caller draws LoRagotchi-DX's pixel art.
+  virtual bool drawEgg(int cx, int topY, uint16_t tint, unsigned progress, bool mystery, int hatchPhase) { return false; }
+  virtual bool drawMemorial(int cx, int topY, unsigned variant, uint16_t ornament) { return false; }
+  // Meck-P4: one mesh-weather glint (LoRagotchi-DX draws a 3x3 plus, big=true, or a dot).
+  virtual void drawGlint(int x, int y, bool big) {
+    if (big) { fillRect(x-1, y, 3, 1); fillRect(x, y-1, 1, 3); } else fillRect(x, y, 1, 1);
+  }
   virtual void drawTextCentered(int mid_x, int y, const char* str) {
     int w = getTextWidth(str);
     setCursor(mid_x - w/2, y);
@@ -378,6 +403,33 @@ public:
     LoRaFishAquariumArt::drawCreature(_s, mapX(x), mapY(y), c);
     return true;
   }
+  // On the aquarium page the egg rests on the sand; elsewhere (the fish screen,
+  // the setup prompt) it floats where LoRagotchi-DX draws it.
+  bool drawEgg(int cx, int topY, uint16_t tint, unsigned progress, bool mystery, int hatchPhase) override {
+    if (!bound()) return false;
+    LoRaFishAquariumArt::EggArt e;
+    e.r = _s->scale * (_tank ? 10.5f : 9.0f);
+    e.tint = tint; e.progress = progress; e.mystery = mystery; e.hatchPhase = hatchPhase;
+    e.timeMs = (uint32_t)millis();
+    e.shadow = _tank;
+    const int base = _tank ? LoRaFishAquariumArt::sandLineY(_s) + px(2) : mapY(topY + 19);
+    LoRaFishAquariumArt::drawEgg(_s, mapX(cx), base, e);
+    return true;
+  }
+  bool drawMemorial(int cx, int topY, unsigned variant, uint16_t ornament) override {
+    if (!bound()) return false;
+    const float height = _s->scale * (_tank ? 32.0f : 25.0f);
+    const int base = _tank ? LoRaFishAquariumArt::sandLineY(_s) + px(2) : mapY(topY + 25);
+    const int X = mapX(cx);
+    const int faceY = LoRaFishAquariumArt::drawMemorial(_s, X, base, height, variant, ornament);
+    const int tw = lorafish_p4_text_width(_s, "RIP", 1);
+    lorafish_p4_text(_s, X - tw / 2, faceY - (int)(4 * _s->scale), "RIP", 0x2104, 1);
+    return true;
+  }
+  void drawGlint(int x, int y, bool big) override {
+    if (!bound()) return;
+    LoRaFishAquariumArt::drawGlint(_s, mapX(x), mapY(y), _s->scale * (big ? 2.6f : 1.2f));
+  }
   void drawBubble(int x, int y, int size) override {
     if (!bound()) return;
     LoRaFishAquariumArt::drawBubble(_s, mapX(x) + px(size) / 2, mapY(y) + px(size) / 2,
@@ -455,7 +507,16 @@ static const char* loRaFishProtocolName() {
   return name[0] ? name : "LoRaFish";
 }
 
+// The pet's own name from /lorafish.id (LoRaFishIdentity.h); "" = none, the header shows the radio name as before.
+static char loRaFishIdName[LoRaFishIdentity::kNameMax + 1] = "";
+
 static const char* loRaFishDisplayName() {
+  if (loRaFishIdName[0]) {                       // the pet's own name (/lorafish.id)
+    static char own[16];                         // same header room as the radio name below
+    strncpy(own, loRaFishIdName, sizeof(own) - 1);
+    own[sizeof(own) - 1] = 0;
+    return own;
+  }
   if (!loRaFishMeshNodeName || !loRaFishMeshNodeName[0]) return "LoRaFish";
 
   // Keep the left header clear of the clock/right-side status on 128px displays.
@@ -548,9 +609,19 @@ static uint8_t loRaFishColor = 0;
 static uint16_t loRaFishSpecies=LoRaFishSpecies::TropicalFish;
 static uint16_t loRaFishEggSpecies=LoRaFishSpecies::TropicalFish;
 static uint32_t loRaFishMysterySeed=0;
+// LoRagotchi-DX v1.2.0 life art: ART1 stores the Mystery egg choice and the
+// immutable art snapshot of a pet that has died (its memorial).
+static bool loRaFishMysterySelected=false;
+static bool loRaFishMemorialCaptured=false;
+static uint32_t loRaFishMemorialKey=0;
+static uint8_t loRaFishMemorialBody=0;
+static uint8_t loRaFishMemorialScales=0;
 static bool loRaFishNeedsPetSetup=false;
 static uint8_t loRaFishPetSetupField=0;
 static constexpr uint8_t LORAFISH_PET_SETUP_PAGE=20;
+// LoRagotchi-DX v1.2.0 Range Check page. Meck-P4 leaves the RF Monitor page
+// out, so Range Check opens from the Options list (the RF row, relabelled).
+static constexpr uint8_t LORAFISH_RANGE_PAGE=21;
 static constexpr uint8_t LORAFISH_MONOCHROME_COLOR = 6;
 static constexpr uint8_t LORAFISH_MONOCHROME_RENDER_TINT = 7;
 static uint8_t loRaFishScaleColor = 0;
@@ -796,8 +867,9 @@ static void openLoRaFishValue(LoRaFishSetting setting) {
   switch (setting) {
     case LoRaFishSetting::Species:
 #if LORAGOTCHI_SPECIES_EDITION
-      value = LoRaFishSpecies::selectionIndex(loRaFishSpecies);
-      count = LoRaFishSpecies::selectableCount + (loRaFishNeedsPetSetup ? 1 : 0);
+      // Mystery egg is the first entry of the list; animals follow it.
+      value = loRaFishMysterySelected ? 0 : LoRaFishSpecies::selectionIndex(loRaFishSpecies) + 1;
+      count = LoRaFishSpecies::selectableCount + 1;
 #endif
       break;
     case LoRaFishSetting::Theme: value = loRaFishTheme; count = loRaFishThemeCount(); break;
@@ -840,8 +912,9 @@ static void selectLoRaFishValue() {
   switch (loRaFishValuePicker.key()) {
     case LoRaFishSetting::Species:
 #if LORAGOTCHI_SPECIES_EDITION
-      if (value==LoRaFishSpecies::selectableCount) { ensureLoRaFishMysterySeed(); loRaFishSpecies=LoRaFishSpecies::mystery(loRaFishMysterySeed); }
-      else loRaFishSpecies=LoRaFishSpecies::selectionId(value);
+      loRaFishMysterySelected=(value==0);   // top entry: Mystery egg
+      if (loRaFishMysterySelected) { ensureLoRaFishMysterySeed(); loRaFishSpecies=LoRaFishSpecies::mystery(loRaFishMysterySeed); }
+      else loRaFishSpecies=LoRaFishSpecies::selectionId(value-1);
 #endif
       break;
     case LoRaFishSetting::Theme: loRaFishTheme = value; applyLoRaFishTheme(); break;
@@ -1100,6 +1173,7 @@ static void resetLoRaFishPet() {
   loRaFishCleaning = false;
   loRaFishGeneration = 1;
   loRaFishSpecies=loRaFishEggSpecies=LoRaFishSpecies::freshSpecies;
+  loRaFishMysterySelected=false; loRaFishMemorialCaptured=false;
   loRaFishMysterySeed=0; loRaFishNeedsPetSetup=(LORAGOTCHI_SPECIES_EDITION!=0); loRaFishPetSetupField=0;
   loRaFishPendingEgg = false;
   loRaFishMemorialEggSide = 0;
@@ -1126,14 +1200,23 @@ static uint8_t inheritLoRaFishColor(uint8_t localColor,uint8_t visitorColor) {
   return LoRaFishColour::inherit(localColor, visitorColor, (unsigned)random(0,241));
 }
 
+// Breeding is same-species only. The guest species arrives from the wire, so it
+// must be known to this edition AND equal the local species; a guest with an
+// unknown or other-habitat ID can never match and is refused.
+static bool loRaFishGuestSameSpecies() {
+  return LoRaFishSpecies::editionKnown(loragotchiDXGuest.species) &&
+      loragotchiDXGuest.species==loRaFishSpecies;
+}
+
 static bool breedLoRaFishWithGuest() {
-  if (!loRaFishCanBreed()) return false;
+  if (!loRaFishCanBreed() || !loRaFishGuestSameSpecies()) return false;
   const LoRaFishAppearance local=loRaFishLocalAppearance();
   const LoRaFishAppearance visitor=loRaFishGuestAppearance();
   loRaFishEggAppearance.scales=inheritLoRaFishColor(local.scales,visitor.scales);
   loRaFishEggAppearance.body=inheritLoRaFishColor(local.body,visitor.body);
   loRaFishEggAppearance.eyes=inheritLoRaFishColor(local.eyes,visitor.eyes);
-  loRaFishEggSpecies=random(0,2) ? loragotchiDXGuest.species : loRaFishSpecies;
+  // Both parents are the same species (gated above), so the egg is that species.
+  loRaFishEggSpecies=loRaFishSpecies;
   loRaFishPendingEgg=true;
   loRaFishMemorialEggSide=0;
   saveLoRaFishSettings();
@@ -1192,19 +1275,14 @@ static uint8_t fishEvolutionForAge(uint32_t mins) {
 }
 
 static const char* fishStageName() {
-  switch (fish.evolution) {
-    case 0: return "FRY";
-    case 1: return "YOUNG";
-    case 2: return "ADULT";
-    default: return "ELDER";
-  }
+  return LoRaFishSpecies::lifeStage(loRaFishSpecies, fish.evolution);
 }
 
 // Preserve the 24-byte settings prefix and 12-byte HAP1 tail. AQU1 is an
 // optional eight-byte extension. HUE1 appends ten bytes of finer colour genes;
 // legacy readers keep the nearest-palette values in the original prefix.
 static constexpr uint32_t LORAFISH_AQUARIUM_SETTINGS_MAGIC = 0x31555141UL; // "AQU1"
-static constexpr size_t LORAFISH_SETTINGS_SIZE = 78;
+static constexpr size_t LORAFISH_SETTINGS_SIZE = 106;   // v1.2.0 layout up to ART1 (Meck-P4: no DIM1)
 static constexpr uint32_t LORAFISH_CHECKPOINT_MS = 5UL * 60000UL;
 static constexpr uint32_t LORAFISH_SAVE_RETRY_MS = 5000UL;
 static uint8_t lastWrittenLoRaFishSettings[LORAFISH_SETTINGS_SIZE];
@@ -1242,12 +1320,29 @@ static void encodeLoRaFishSettings(uint8_t* data) {
   data[58]=loRaFishMonoDisplayColour;
   data[59]=0;
   LoRaFishSpecies::encode(data+60,loRaFishSpecies,loRaFishEggSpecies,loRaFishMysterySeed,loRaFishNeedsPetSetup);
+  // LoRagotchi-DX v1.2.0 tail. Meck-P4 has no orientation or partial-update
+  // settings, so ORI1 and UPD1 carry their defaults (0) to keep the layout.
+  memcpy(data + 78, "ORI1", 4);
+  data[82] = 0;
+  data[83] = 0;
+  memcpy(data + 84, "UPD1", 4); data[88] = 0; data[89] = 0;
+  memcpy(data+90,"ART1",4);
+  data[94]=loRaFishMysterySelected; data[95]=loRaFishMemorialCaptured;
+  for(unsigned i=0;i<4;++i) data[96+i]=(uint8_t)(loRaFishMemorialKey>>(8*i));
+  data[100]=loRaFishMemorialBody; data[101]=loRaFishMemorialScales;
+  data[102]=1; data[103]=0;
+  const uint16_t artCRC=LoRaFishSpecies::checksum(data+90,14);
+  data[104]=artCRC; data[105]=artCRC>>8;
 }
 
 static const char* loRaFishRecordKey(const char* path) {
   if (!strcmp(path,"/lorafish.cfg")) return "cfg";
   if (!strcmp(path,"/lfegg0.dat")) return "egg0";
   if (!strcmp(path,"/lfegg1.dat")) return "egg1";
+  if (!strcmp(path,LoRaFishSafeSave::kBak)) return "statebak";
+  if (!strcmp(path,LoRaFishIdentity::kMain)) return "id";
+  if (!strcmp(path,LoRaFishIdentity::kBak)) return "idbak";
+  if (!strcmp(path,LoRaFishIdentity::kTmp)) return "idtmp";
   return "state";
 }
 
@@ -1275,6 +1370,99 @@ static bool writeLoRaFishRecord(const char* path, const uint8_t* data, size_t si
 #endif
 }
 
+// Pet-save storage for LoRaFishSafeSave (LoRagotchi-DX v1.2.0). Whole-file
+// replace goes through writeLoRaFishRecord. On the P4 these are files on the SD
+// card (the SPIFFS stand-in above).
+struct LoRaFishPetStore {
+  bool hasRename() const { return true; }
+  bool write(const char* path, const uint8_t* data, size_t len) {
+    return writeLoRaFishRecord(path, data, len);
+  }
+  int read(const char* path, uint8_t* buf, size_t cap) {
+    File f = SPIFFS.open(path, FILE_READ);
+    if (!f) return -1;
+    const size_t n = f.size();
+    int got = -2;
+    if (n <= cap) got = (n == 0 || (size_t)f.read(buf, n) == n) ? (int)n : -2;
+    f.close();
+    return got;
+  }
+  bool exists(const char* path) {
+    uint8_t one[LoRaFishSafeSave::kMaxBlob];
+    return read(path, one, sizeof(one)) != -1;
+  }
+  bool remove(const char* path) { return SPIFFS.remove(path); }
+  bool rename(const char* from, const char* to) {
+    // FAT refuses to rename onto an existing name, so the old one goes first.
+    // Not atomic: if power fails in between, the complete tmp copy is used on boot.
+    if (SPIFFS.exists(to) && !SPIFFS.remove(to)) return false;
+    return SPIFFS.rename(from, to);
+  }
+};
+static LoRaFishPetStore loRaFishPetStore;
+
+// ---- static pet identity (/lorafish.id): name, species, colour genes -------------------------------
+// LoRagotchi-DX v1.2.0. The file is separate from the pet record (/lorafish.dat, unchanged) and from
+// /lorafish.cfg. It does not exist until a name is set or the species/colours change from what the pet
+// had at start-up; with no file the pet behaves exactly as before. See LoRaFishIdentity.h.
+static LoRaFishIdentity::Identity loRaFishIdentityLast;   // what /lorafish.id holds (or, with no file, the start-up state)
+static bool loRaFishIdentityFailed = false;
+static uint32_t loRaFishIdentityLastAttempt = 0;
+static bool loRaFishPetRestored = false;                  // set by loadLoRaFish(): a pet record was found
+
+static LoRaFishIdentity::Identity loRaFishIdentityNow() {
+  LoRaFishIdentity::Identity id;
+  memset(&id, 0, sizeof(id));
+  strncpy(id.name, loRaFishIdName, LoRaFishIdentity::kNameMax);
+  id.species = LoRaFishSpecies::known(loRaFishSpecies) ? loRaFishSpecies : (uint16_t)LoRaFishSpecies::TropicalFish;
+  id.body = LoRaFishColour::valid(loRaFishColor) ? loRaFishColor : LoRaFishColour::fallback(loRaFishColor);
+  id.accent = LoRaFishColour::valid(loRaFishScaleColor) ? loRaFishScaleColor : LoRaFishColour::fallback(loRaFishScaleColor);
+  id.eyes = LoRaFishColour::valid(loRaFishEyeColor) ? loRaFishEyeColor : LoRaFishColour::fallback(loRaFishEyeColor);
+  return id;
+}
+
+// At start-up, after the pet record and settings are loaded. A missing or damaged file changes nothing.
+static void loadLoRaFishIdentity() {
+  loRaFishIdName[0] = 0;
+  loRaFishIdentityLast = loRaFishIdentityNow();
+  loRaFishIdentityFailed = false;
+  if (!loRaFishPetRestored) return;            // a brand-new pet: an old file belongs to a pet that is gone
+  LoRaFishIdentity::Identity id = loRaFishIdentityLast;
+  if (LoRaFishIdentity::load(loRaFishPetStore, id) == LoRaFishSafeSave::None) return;
+  strncpy(loRaFishIdName, id.name, LoRaFishIdentity::kNameMax);
+  loRaFishIdName[LoRaFishIdentity::kNameMax] = 0;
+  // An unknown species in the settings (saved by newer firmware) is kept as it is, never replaced by a stale file.
+  if (!loRaFishNeedsPetSetup && LoRaFishSpecies::known(loRaFishSpecies) && LoRaFishSpecies::editionKnown(id.species))
+    loRaFishSpecies = id.species;
+  loRaFishColor = id.body; loRaFishScaleColor = id.accent; loRaFishEyeColor = id.eyes;
+  loRaFishIdentityLast = loRaFishIdentityNow();
+}
+
+// Called whenever the settings are saved: species and colours live in /lorafish.cfg as before, and a
+// change is copied to /lorafish.id (created here the first time). Writes only when something differs.
+static void syncLoRaFishIdentity() {
+  // A species this firmware does not know (or an invalid gene) cannot be written as it is, and must not be
+  // replaced by a stand-in either: leave the file alone until the pet has a species it can describe.
+  if (!LoRaFishSpecies::known(loRaFishSpecies) || !LoRaFishColour::valid(loRaFishColor) ||
+      !LoRaFishColour::valid(loRaFishScaleColor) || !LoRaFishColour::valid(loRaFishEyeColor)) return;
+  const LoRaFishIdentity::Identity now = loRaFishIdentityNow();
+  if (LoRaFishIdentity::same(now, loRaFishIdentityLast)) return;
+  const uint32_t t = millis();
+  if (loRaFishIdentityFailed && t - loRaFishIdentityLastAttempt < LORAFISH_SAVE_RETRY_MS) return;
+  loRaFishIdentityLastAttempt = t;
+  if (!LoRaFishIdentity::commit(loRaFishPetStore, now)) { loRaFishIdentityFailed = true; return; }
+  loRaFishIdentityFailed = false;
+  loRaFishIdentityLast = now;
+}
+
+static bool loRaFishPetRecordValid(const uint8_t* rec, size_t len) {
+  uint32_t magic = 0;
+  if (len < sizeof(magic)) return false;
+  memcpy(&magic, rec, sizeof(magic));
+  return (len == sizeof(LoRaFishStateV1) && magic == LORAFISH_MAGIC_V1) ||
+         (len == sizeof(LoRaFishState) && magic == LORAFISH_MAGIC);
+}
+
 static void saveLoRaFishSettings() {
   const uint32_t now = millis();
   if (loRaFishSettingsSaveFailed &&
@@ -1284,6 +1472,7 @@ static void saveLoRaFishSettings() {
   if (!loRaFishSettingsSaveFailed && haveLastWrittenLoRaFishSettings &&
       memcmp(data, lastWrittenLoRaFishSettings, sizeof(data)) == 0) {
     loRaFishHappyLastSavedMs = now;
+    syncLoRaFishIdentity();
     return;
   }
   loRaFishSettingsLastAttempt = now;
@@ -1297,6 +1486,7 @@ static void saveLoRaFishSettings() {
   lastWrittenLoRaFishHappiness = loRaFishHappiness;
   haveLastWrittenLoRaFishHappiness = true;
   loRaFishHappyLastSavedMs = now;
+  syncLoRaFishIdentity();
 }
 
 static void loadLoRaFishSettings() {
@@ -1305,6 +1495,8 @@ static void loadLoRaFishSettings() {
   loRaFishSpecies=loRaFishEggSpecies=loRaFishNeedsPetSetup ?
       LoRaFishSpecies::freshSpecies : LoRaFishSpecies::TropicalFish;
   loRaFishMysterySeed=0;
+  loRaFishMysterySelected=false; loRaFishMemorialCaptured=false;
+  loRaFishMemorialKey=0; loRaFishMemorialBody=loRaFishMemorialScales=0;
   haveLastWrittenLoRaFishSettings = false;
   loRaFishSettingsSaveFailed = false;
   loRaFishHappiness = {};
@@ -1434,6 +1626,19 @@ static void loadLoRaFishSettings() {
     if (f.read(speciesTail,sizeof(speciesTail))==sizeof(speciesTail))
       LoRaFishSpecies::decode(speciesTail,sizeof(speciesTail),loRaFishSpecies,
           loRaFishEggSpecies,loRaFishMysterySeed,loRaFishNeedsPetSetup);
+    uint8_t orientation[6] = {};   // ORI1: not used on Meck-P4, read past it
+    (void)f.read(orientation, sizeof(orientation));
+    uint8_t update[6] = {};        // UPD1: not used on Meck-P4, read past it
+    (void)f.read(update, sizeof(update));
+    uint8_t art[16]={};
+    if(f.read(art,sizeof(art))==sizeof(art) && !memcmp(art,"ART1",4) &&
+        art[4]<=1 && art[5]<=1 && LoRaFishColour::valid(art[10]) &&
+        LoRaFishColour::valid(art[11]) && art[12]==1 && art[13]==0 &&
+        LoRaFishSpecies::checksum(art,14)==(uint16_t)(art[14]|art[15]<<8)) {
+      loRaFishMysterySelected=art[4]; loRaFishMemorialCaptured=art[5];
+      for(unsigned i=0;i<4;++i) loRaFishMemorialKey|=(uint32_t)art[6+i]<<(8*i);
+      loRaFishMemorialBody=art[10]; loRaFishMemorialScales=art[11];
+    }
     if (!LORAGOTCHI_SPECIES_EDITION) loRaFishNeedsPetSetup=false;
     if (loRaFishNeedsPetSetup && !loRaFishAdoptionEligible) loRaFishPage=LORAFISH_PET_SETUP_PAGE;
     lastWrittenLoRaFishHappiness = loRaFishHappiness;
@@ -1480,7 +1685,7 @@ static void saveLoRaFish() {
     return;
   }
   loRaFishLastAttempt = now;
-  if (!writeLoRaFishRecord("/lorafish.dat", (const uint8_t*)&fish, sizeof(fish))) {
+  if (!LoRaFishSafeSave::commit(loRaFishPetStore, (const uint8_t*)&fish, sizeof(fish))) {
     loRaFishSaveFailed = true;
     return;
   }
@@ -1494,38 +1699,34 @@ static void loadLoRaFish() {
   haveLastWrittenLoRaFish = false;
   loRaFishSaveFailed = false;
   bool restored=false;
-#if defined(LORAFISH_TDECK_NVS) && defined(ESP32)
-  LoRaFishNVSFile f("state", false);
-#elif defined(ESP32)
-  File f = SPIFFS.open("/lorafish.dat", FILE_READ);
-#elif defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
-  File f = InternalFS.open("/lorafish.dat", FILE_O_READ);
-#else
-  File f;
-#endif
-#if defined(ESP32) || defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
-  if (f && f.size() == sizeof(LoRaFishStateV1)) {
+  uint8_t rec[LoRaFishSafeSave::kMaxRecord];
+  size_t recLen = 0;
+  const LoRaFishSafeSave::Source source =
+      LoRaFishSafeSave::load(loRaFishPetStore, loRaFishPetRecordValid, rec, &recLen);
+  if (source != LoRaFishSafeSave::None && recLen == sizeof(LoRaFishStateV1)) {
     LoRaFishStateV1 old;
-    if (f.read((uint8_t*)&old, sizeof(old)) == sizeof(old) &&
-        old.magic == LORAFISH_MAGIC_V1) {
-      fish = {LORAFISH_MAGIC, old.ageMinutes, old.rfEvents, old.messages,
-              old.txAcks, old.happiness, old.evolution, 0, 0};
-      restored=true;
-      printf("[LFG2] migrated LFM1 fish record\n");
-    }
-    f.close();
-  } else if (f && f.size() == sizeof(fish)) {
+    memcpy(&old, rec, sizeof(old));
+    fish = {LORAFISH_MAGIC, old.ageMinutes, old.rfEvents, old.messages,
+            old.txAcks, old.happiness, old.evolution, 0, 0};
+    restored=true;
+    printf("[LFG2] migrated LFM1 fish record\n");
+  } else if (source != LoRaFishSafeSave::None && recLen == sizeof(fish)) {
     LoRaFishState tmp;
-    if (f.read((uint8_t*)&tmp, sizeof(tmp)) == sizeof(tmp) &&
-        tmp.magic == LORAFISH_MAGIC) {
-      fish = tmp;
+    memcpy(&tmp, rec, sizeof(tmp));
+    fish = tmp;
+    restored=true;
+    // Only a verified main copy counts as "already on the card". A recovered,
+    // unsealed or older-firmware copy is rewritten at the next save.
+    if (source == LoRaFishSafeSave::Main) {
       lastWrittenLoRaFish = tmp;
       haveLastWrittenLoRaFish = true;
-      restored=true;
+    } else {
+      printf("[LFG2] pet save recovered from %s\n",
+             source == LoRaFishSafeSave::Tmp ? "tmp" :
+             source == LoRaFishSafeSave::Bak ? "backup" : "older format");
     }
-    f.close();
   }
-#endif
+  loRaFishPetRestored=restored;
   loRaFishNeedsPetSetup=(LORAGOTCHI_SPECIES_EDITION!=0) && !restored; loRaFishPetSetupField=0;
   loRaFishAdoptionEligible=!restored;
   loRaFishNeedsAppearanceSetup=!restored && loRaFishColorDisplay;
@@ -1546,7 +1747,18 @@ static void loadLoRaFish() {
 #include "LoRaFishAdoption.h"
 
 static void ensureLoRaFishOffspring() {
-  if (fish.ageMinutes < LORAFISH_LIFESPAN_MINUTES || loRaFishPendingEgg) return;
+  if (fish.ageMinutes < LORAFISH_LIFESPAN_MINUTES) return;
+  bool captured=false;
+  if (!loRaFishMemorialCaptured) {
+    loRaFishMemorialKey=LoRaFishLifeArt::identity(loRaFishMysterySeed,loRaFishGeneration,
+        loRaFishSpecies,loRaFishColor,loRaFishScaleColor,loRaFishEyeColor);
+    loRaFishMemorialBody=loRaFishColor; loRaFishMemorialScales=loRaFishScaleColor;
+    loRaFishMemorialCaptured=true; captured=true;
+  }
+  if (loRaFishPendingEgg) {
+    if(captured) saveLoRaFishSettings();
+    return;
+  }
   // Self-fertilise only when no visitor-bred egg exists. With a single parent,
   // all three inherited traits are its own, including Mono.
   loRaFishEggSpecies=loRaFishSpecies;
@@ -1565,6 +1777,7 @@ static void hatchLoRaFishOffspring() {
   loRaFishHappiness.resetCare();
   loRaFishHappyLastMs = millis();
   loRaFishSpecies=loRaFishEggSpecies;
+  loRaFishMysterySelected=false; loRaFishMemorialCaptured=false;
   loRaFishColor=loRaFishEggAppearance.body;
   loRaFishScaleColor=loRaFishEggAppearance.scales;
   loRaFishEyeColor=loRaFishEggAppearance.eyes;
@@ -2433,13 +2646,60 @@ static void drawLoRaFishTankBattery(DisplayDriver& display, UITask* task,
   }
 }
 
+// LoRagotchi-DX v1.2.0 life art: a stable look per pet (its seed, generation,
+// species and colours), cracks that follow the egg time, the final 12-second
+// hatch, the Mystery egg mark, and a memorial snapshot of the pet that died.
+static uint32_t loRaFishLifeArtKey(bool offspring) {
+  if(!offspring && fish.ageMinutes>=LORAFISH_LIFESPAN_MINUTES && loRaFishMemorialCaptured)
+    return loRaFishMemorialKey;
+  const LoRaFishAppearance a=offspring ? loRaFishEggAppearance : loRaFishLocalAppearance();
+  return LoRaFishLifeArt::identity(loRaFishMysterySeed,loRaFishGeneration,
+      offspring ? loRaFishEggSpecies : loRaFishSpecies,a.body,a.scales,a.eyes);
+}
+
 static void drawLoRaFishEggSprite(DisplayDriver& display,int centerX,int topY) {
-  int wobble=((millis()/350UL)%3)-1;
-  display.setColor(UIColor::primary_txt);
-  display.drawRect(centerX-7+wobble,topY+3,14,14);
-  display.fillRect(centerX-5+wobble,topY,10,2);
-  display.fillRect(centerX-6+wobble,topY+2,12,1);
-  display.fillRect(centerX-5+wobble,topY+17,10,2);
+  const bool offspring=fish.ageMinutes>=LORAFISH_LIFESPAN_MINUTES;
+  const uint32_t key=loRaFishLifeArtKey(offspring);
+  const unsigned progress=LoRaFishLifeArt::progress(fish.ageMinutes,
+      offspring ? LORAFISH_LIFESPAN_MINUTES : 0,LORAFISH_EGG_MINUTES);
+  const bool mystery=!offspring && loRaFishMysterySelected;
+  ColorVal shell=loRaFishColorDisplay ? LoRaFishColour::rgb565(8+key%240) : UIColor::window_bkg;
+  if(shell==UIColor::primary_txt) shell=UIColor::window_bkg;
+  // The final 12 seconds are a distinct, frame-driven hatch sequence.
+  // Only the active egg uses this; memorial/pending eggs retain normal art.
+  const uint32_t elapsedMs=millis()-fishLastMinute;
+  const uint32_t remainingMs=(!offspring && fish.ageMinutes<LORAFISH_EGG_MINUTES)
+      ? (LORAFISH_EGG_MINUTES-fish.ageMinutes)*60000UL -
+          (elapsedMs<60000UL ? elapsedMs : 60000UL) : 60000UL;
+  const bool opening=!offspring && remainingMs<=12000UL;
+  const unsigned hatchPhase=opening ? (unsigned)((12000UL-remainingMs)/2400UL) : 0;
+  // Meck-P4: the smooth egg (LoRaFishAquariumArt).
+  if (display.drawEgg(centerX,topY,(uint16_t)shell,progress,mystery,opening ? (int)hatchPhase : -1)) return;
+  const uint32_t frameMs=(uint32_t)millis();
+  auto eggPixel=[&](int x,int y,unsigned role) {
+    // Dark ink on the bright shell; outline/glitter use theme foreground.
+    display.setColor(role==0 ? shell : role==2 ? UIColor::primary_txt :
+        loRaFishColorDisplay ? (shell==UIColor::window_bkg ? UIColor::primary_txt : 0) : UIColor::primary_txt);
+    display.fillRect(x,y,1,1);
+  };
+  if(opening) LoRaFishLifeArt::hatch(eggPixel,centerX,topY,hatchPhase,frameMs);
+  else LoRaFishLifeArt::egg(eggPixel,centerX,topY,key,progress,frameMs,mystery);
+}
+
+static void drawLoRaFishMemorialSprite(DisplayDriver& display,int centerX) {
+  const LoRaFishAppearance a={loRaFishMemorialScales,loRaFishMemorialBody,0};
+  const uint32_t key=loRaFishLifeArtKey(false);
+  ColorVal fill=loRaFishColorDisplay ? loRaFishColorValue(a.body) : UIColor::window_bkg;
+  if(fill==UIColor::primary_txt) fill=UIColor::window_bkg;
+  const ColorVal ink=loRaFishColorDisplay && fill!=UIColor::window_bkg ? 0 : UIColor::primary_txt;
+  ColorVal ornament=loRaFishColorValue(a.scales);
+  if(ornament==fill) ornament=UIColor::primary_txt;
+  // Meck-P4: the smooth memorial stone (LoRaFishAquariumArt).
+  if (display.drawMemorial(centerX,22,key%3,(uint16_t)ornament)) return;
+  LoRaFishLifeArt::memorial([&](int x,int y,unsigned role) {
+    display.setColor(role==0 ? fill : role==2 ? ornament : ink);
+    display.fillRect(x,y,1,1);
+  },centerX,22,key%3);
 }
 
 static void drawLoRaFishTankStatusBar(DisplayDriver& display,const char* stage,UITask* task) {
@@ -2490,17 +2750,11 @@ static void drawLoRaFishMemorial(DisplayDriver& display) {
   drawLoRaFishHeader(display,loRaFishDisplayName(),"REST");
   display.setColor(UIColor::primary_txt);
   if (loRaFishPendingEgg) {
-    if (loRaFishMemorialEggSide==0) loRaFishMemorialEggSide=random(0,2) ? 1 : -1;
-    const int stoneCenter=w/2-loRaFishMemorialEggSide*18;
-    const int eggCenter=w/2+loRaFishMemorialEggSide*18;
-    display.fillRect(stoneCenter-12,28,24,18);
-    display.drawRect(stoneCenter-9,22,18,25);
-    display.drawTextCentered(stoneCenter,29,"RIP");
-    drawLoRaFishEggSprite(display,eggCenter,27);
+    const int side=(loRaFishLifeArtKey(false)&1) ? 1 : -1;
+    drawLoRaFishMemorialSprite(display,w/2-side*18);
+    drawLoRaFishEggSprite(display,w/2+side*18,27);
   } else {
-    display.fillRect(w/2-12,28,24,18);
-    display.drawRect(w/2-9,22,18,25);
-    display.drawTextCentered(w/2,29,"RIP");
+    drawLoRaFishMemorialSprite(display,w/2);
   }
   display.setColor(UIColor::secondary_txt);
   display.fillRect(2,h-15,w-4,1);
@@ -2516,7 +2770,7 @@ static void drawLoRaFishMemorial(DisplayDriver& display) {
 
 static const char* loRaFishOptionLabel(LoRaFishOption option) {
   static const char* labels[] = {"Send Advert", "Guess Game", "Breed with visitor", "Reset Pet",
-      "Display", "Sound", "Schedule and Time", "RF Monitor", "GNSS Monitor", "Send visitor home"};
+      "Display", "Sound", "Schedule and Time", "Range Check", "GNSS Monitor", "Send visitor home"};   // Meck-P4: RF row = Range Check
   return labels[static_cast<uint8_t>(option)];
 }
 
@@ -2537,13 +2791,13 @@ static void drawLoRaFishValuePicker(DisplayDriver& display) {
   const uint8_t value = loRaFishValuePicker.value();
   const auto setting = loRaFishValuePicker.key();
   static const char* titles[] = {"FIRMWARE THEME", "BRIGHTNESS", "GAME RENDERING",
-      "SCALES", "BODY / BORDER", "EYES", "SLEEP HOUR", "WAKE HOUR", "UTC OFFSET",
+      "ACCENT", "BODY", "EYES", "SLEEP HOUR", "WAKE HOUR", "UTC OFFSET",
       "AWAKE TIMEOUT", "ASLEEP TIMEOUT", "DIM AFTER", "VOLUME", "WAKE ALARM",
       "SLEEP CUE", "MESSAGE TONE", "SCREEN COLOUR", "SPECIES"};
   char valueText[24];
   const char* text = valueText;
   switch (setting) {
-    case LoRaFishSetting::Species: text = value==LoRaFishSpecies::selectableCount ? "Mystery egg" : LoRaFishSpecies::label(LoRaFishSpecies::selectionId(value)); break;
+    case LoRaFishSetting::Species: text = value==0 ? "Mystery egg" : LoRaFishSpecies::label(LoRaFishSpecies::selectionId(value-1)); break;
     case LoRaFishSetting::Theme: text = loRaFishThemes[value].name; break;
     case LoRaFishSetting::Brightness: text = loRaFishBrightnessNames[value]; break;
     case LoRaFishSetting::Rendering: text = value ? "Simulation" : "Smooth"; break;
@@ -2585,10 +2839,9 @@ static void drawLoRaFishValuePicker(DisplayDriver& display) {
 // unchanged, so every other board keeps its full list.
 static bool loRaFishWatchHidesOption(LoRaFishOption option) {
 #if defined(LORAFISH_NO_GNSS_PAGE)
-  // Meck: RF monitor and GNSS monitor are left out (Meck has its own), and the
-  // Guess game, as in the earlier Meck fish builds.
-  return option == LoRaFishOption::GNSS || option == LoRaFishOption::RF ||
-         option == LoRaFishOption::Guess;
+  // Meck: GNSS monitor is left out (Meck has its own), and the Guess game, as
+  // in the earlier Meck fish builds. The RF row opens Range Check on Meck-P4.
+  return option == LoRaFishOption::GNSS || option == LoRaFishOption::Guess;
 #else
   (void)option;
   return false;
@@ -2835,7 +3088,7 @@ static void drawLoRaFishPetSetup(DisplayDriver& display) {
   drawLoRaFishMenuHint(display);
 }
 static void drawLoRaFishColorMenu(DisplayDriver& display) {
-  static const char* parts[] = {"Scales", "Body", "Eyes", "Start fish"};
+  static const char* parts[] = {"Accent", "Body", "Eyes", "Start fish"};
   const uint8_t colors[] = {loRaFishScaleColor, loRaFishColor, loRaFishEyeColor};
   drawLoRaFishHeader(display, loRaFishNeedsPetSetup ? "PET COLOURS" : (loRaFishNeedsAppearanceSetup ? "NEW FISH" : "FISH COLOR"), "");
   display.setColor(UIColor::primary_txt);
@@ -3128,6 +3381,75 @@ static void drawLoRaFishRFMonitor(DisplayDriver& display, UITask* task) {
   if(fill>0) display.fillRect(bx+2,by+2,fill,bh-4);
 }
 
+// ---- Range Check (LoRagotchi-DX v1.2.0, colour screens) -------------------------
+// Sends the stock zero-hop "node discover" probe (repeaters only, short replies)
+// and grades the replies that come back. See LoRaFishRangeCheck.h.
+static LoRaFishRangeCheck::Session loRaFishRange;
+
+static bool sendLoRaFishRangeProbe() {
+  uint8_t cmd[6];
+  cmd[0] = 0x80 | 1;    // CTL_TYPE_NODE_DISCOVER_REQ, prefix-only replies keep them short
+  cmd[1] = (1 << 2);    // ADV_TYPE_REPEATER only: fewest replies, least airtime
+  uint32_t tag = 0;
+  the_mesh.getRNG()->random((uint8_t*)&tag, 4);
+  if (!tag) tag = 1;
+  memcpy(&cmd[2], &tag, 4);
+  mesh::Packet* req = the_mesh.createControlData(cmd, sizeof(cmd));
+  if (!req) return false;
+  the_mesh.sendZeroHop(req);
+  loRaFishRange.start(millis(), tag);
+  return true;
+}
+
+// Opens the Range Check page (from Options) or checks again (on the page).
+// 1 probe sent, 2 too soon (waitSeconds says how long), 3 the radio could not queue it.
+static uint8_t selectLoRaFishRange(uint32_t now, uint32_t& waitSeconds) {
+  loRaFishPage = LORAFISH_RANGE_PAGE;
+  if (!loRaFishRange.canStart(now)) { waitSeconds = loRaFishRange.waitSeconds(now); return 2; }
+  return sendLoRaFishRangeProbe() ? 1 : 3;
+}
+
+static void drawLoRaFishRangeCheck(DisplayDriver& display, UITask* task) {
+  (void)task;
+  const int w=display.width(), h=display.height();
+  drawLoRaFishHeader(display,"RANGE CHECK","");
+  const uint32_t now=millis();
+  const auto state=loRaFishRange.state(now);
+  char line[40];
+  display.setColor(UIColor::primary_txt);
+  display.setTextSize(2);
+  if (state==LoRaFishRangeCheck::State::Idle) {
+    display.drawTextCentered(w/2,24,"READY");
+  } else if (state==LoRaFishRangeCheck::State::Listening) {
+    display.drawTextCentered(w/2,24,"CHECKING");
+  } else {
+    const auto v=loRaFishRange.verdict();
+    if (v==LoRaFishRangeCheck::Verdict::None || v==LoRaFishRangeCheck::Verdict::Weak)
+      display.setColor(UIColor::warning_txt);
+    display.drawTextCentered(w/2,24,LoRaFishRangeCheck::word(v));
+  }
+  display.setTextSize(1);
+  display.setColor(UIColor::secondary_txt);
+  if (state==LoRaFishRangeCheck::State::Idle) {
+    display.drawTextCentered(w/2,42,"Asks nearby repeaters");
+  } else if (state==LoRaFishRangeCheck::State::Listening) {
+    snprintf(line,sizeof(line),"Listening %lus  heard %u",(unsigned long)loRaFishRange.secondsLeft(now),
+             (unsigned)loRaFishRange.replies());
+    display.drawTextCentered(w/2,42,line);
+  } else if (loRaFishRange.replies()==0) {
+    display.drawTextCentered(w/2,42,"No repeater answered");
+    display.drawTextCentered(w/2,51,"Try higher up or outside");
+  } else {
+    snprintf(line,sizeof(line),"%u repeater%s answered",(unsigned)loRaFishRange.replies(),
+             loRaFishRange.replies()==1?"":"s");
+    display.drawTextCentered(w/2,42,line);
+    snprintf(line,sizeof(line),"Best RSSI %d  SNR %.1f",loRaFishRange.bestRssiDbm(),
+             loRaFishRange.bestSnrQuarterDb()/4.0f);
+    display.drawTextCentered(w/2,51,line);
+  }
+  display.drawTextCentered(w/2,h-9,"HOLD:CHECK AGAIN  ESC:BACK");   // Meck-P4 keys
+}
+
 static void drawLoRaFishGNSS(DisplayDriver& display, UITask* task) {
   // Meck-P4: no GNSS page (LORAFISH_NO_GNSS_PAGE); kept so the page switch compiles.
   (void)task;
@@ -3293,6 +3615,7 @@ static void drawLoRaFishAirHabitat(DisplayDriver& display) {
 }
 #endif
 
+static void drawLoRaFishMeshSparkle(DisplayDriver& display,int x,int y);
 static void drawLoRaFishAquarium(DisplayDriver& display, UITask* task) {
   const int w=display.width(), h=display.height();
   char tb[8], db[24];
@@ -3400,6 +3723,8 @@ static void drawLoRaFishAquarium(DisplayDriver& display, UITask* task) {
       display.setCursor(min(w-4,sleepX+19), max(12,sleepY-16)); display.print("Z");
     } else if (!homeTraveling && !loRaFishHomeTravelAnimation.active) {
       drawHomeFishSprite(display,x,y,right);
+      if (fish.ageMinutes>=LORAFISH_EGG_MINUTES && fish.ageMinutes<LORAFISH_LIFESPAN_MINUTES)
+        drawLoRaFishMeshSparkle(display,x,y);   // awake, living pet only
 #if defined(LORAFISH_FISH_WANDER) && defined(LORAFISH_TALL_TANK)
       if (!loRaFishFeeding) {
         int wx, wy; bool wright; LoRaFishWanderInfo info;
@@ -3539,6 +3864,31 @@ static void drawLoRaFishPairing(DisplayDriver& display) {
   }
 }
 
+// Pet senses (LoRagotchi-DX v1.2.0): when the mesh suddenly gets much busier
+// than it has been lately (LoRaFishMeshWeather.h: the newest minute is at least
+// 2.5x the average of the minutes before it) the pet gets a brief sparkle, at
+// most once every 3 minutes. RAM only; nothing is saved and nothing about the
+// radio, food, growth, breeding or visits changes. Colour screen: three warm
+// yellow twinkles round the pet for about 5 seconds.
+static LoRaFishMeshWeather::Sense loRaFishMeshSense;
+
+static void drawLoRaFishMeshSparkle(DisplayDriver& display,int x,int y) {
+  if (!lorafish_rf_stats) return;                      // no packet heard yet
+  const uint32_t now=(uint32_t)millis();
+  loRaFishMeshSense.update(now,*lorafish_rf_stats);
+  if (!loRaFishMeshSense.sparkling()) return;
+  const int w=display.width(), h=display.height();
+  const uint8_t frame=loRaFishMeshSense.frame(now);
+  static const int8_t dx[3]={-17,15,19};
+  static const int8_t dy[3]={-12,-15,3};
+  for (uint8_t i=0;i<3;++i) {
+    int cx=x+dx[i], cy=y+dy[i];
+    cx=max(3,min(cx,w-4));                             // stay on screen, clear of header and floor
+    cy=max(18,min(cy,h-18));
+    display.drawGlint(cx,cy,((frame+i)&3)<2);          // glint: a star, then a dot
+  }
+}
+
 static bool loRaFishIsSleeping() {
   return LoRaFishHappiness::sleeping((loRaFishLocalEpoch() / 3600) % 24,
                                     loRaFishSleepHour, loRaFishWakeHour);
@@ -3675,6 +4025,7 @@ static void drawLoRaFish(DisplayDriver& display, UITask* task) {
     case 5: drawLoRaFishOptions(display,task); break;
     case 6: drawLoRaFishRFMonitor(display,task); break;
     case 7: drawLoRaFishGNSS(display,task); break;
+    case LORAFISH_RANGE_PAGE: drawLoRaFishRangeCheck(display,task); break;
     case 8: drawLoRaFishDisplayMenu(display); break;
     case 9: drawLoRaFishColorMenu(display); break;
     case 10: drawLoRaFishTimeMenu(display); break;
@@ -3802,6 +4153,11 @@ static bool watchListStep(bool previous) {
 
 // Setting screens with rows: hold on a row opens its value picker.
 static bool watchFieldStep(bool previous) {
+  if (loRaFishPage == LORAFISH_PET_SETUP_PAGE) {
+    // Meck-P4: Up / Down (and swipes) move on Choose Water Pet too.
+    loRaFishPetSetupField = (loRaFishPetSetupField + (previous ? 3 : 1)) % 4;
+    return true;
+  }
   if (loRaFishPage == 9) {
     const uint8_t n = loRaFishNeedsAppearanceSetup ? 4 : 3;
     loRaFishColorField = (loRaFishColorField + (previous ? n - 1 : 1)) % n;
@@ -3926,6 +4282,13 @@ static int hold() {
     return LORAFISH_MENU_STAY;
   }
 
+  if (loRaFishPage == LORAFISH_RANGE_PAGE) {
+    uint32_t waitSeconds = 0;
+    const uint8_t r = selectLoRaFishRange(millis(), waitSeconds);
+    if (r == 2) { char m[24]; snprintf(m, sizeof(m), "Wait %lus", (unsigned long)waitSeconds); alert(m, 1000); }
+    else if (r == 3) alert("Check failed", 1000);
+    return LORAFISH_MENU_STAY;
+  }
   if (loRaFishPage == LORAFISH_PET_SETUP_PAGE) {
     if (loRaFishPetSetupField==0) openLoRaFishValue(LoRaFishSetting::Species);
     else if (loRaFishPetSetupField==1) chooseLoRaFishMysteryColours();
@@ -4053,9 +4416,18 @@ static int hold() {
         if (breedLoRaFishWithGuest()) {
           loRaFishOption = LoRaFishOption::Advert;   // Meck: the Guess game row is left out
           alert("Egg saved", 1100);
+        } else {
+          alert("Same species only", 1100);
         }
         break;
-      default: break;   // Meck: Guess game, Sound, RF and GNSS rows are left out
+      case LoRaFishOption::RF: {   // Meck-P4: Range Check
+        uint32_t waitSeconds = 0;
+        const uint8_t r = selectLoRaFishRange(millis(), waitSeconds);
+        if (r == 2) { char m[24]; snprintf(m, sizeof(m), "Wait %lus", (unsigned long)waitSeconds); alert(m, 1000); }
+        else if (r == 3) alert("Check failed", 1000);
+        break;
+      }
+      default: break;   // Meck: Guess game, Sound and GNSS rows are left out
     }
     return LORAFISH_MENU_STAY;
   }
@@ -4078,6 +4450,10 @@ static int back() {
   }
   if (loRaFishPage == LORAFISH_RESET_CONFIRM_PAGE) {
     cancelLoRaFishReset();
+    return LORAFISH_MENU_STAY;
+  }
+  if (loRaFishPage == LORAFISH_RANGE_PAGE) {   // Range Check is a child of Options on Meck-P4
+    returnToLoRaFishOptions(LoRaFishOption::RF);
     return LORAFISH_MENU_STAY;
   }
   switch (loRaFishPage) {
@@ -4195,6 +4571,7 @@ void loRaFishBegin(const char* nodeName, mesh::RTCClock* rtc) {
   loadLoRaFish();
   loadLoRaFishSettings();
   loadLoRaFishEggReceipt();
+  loadLoRaFishIdentity();
   applyLoRaFishTheme();
   loRaFishMonoDisplayNotice = false;   // colour panel
   loRaFishSyncDXAppearance();
@@ -4240,6 +4617,27 @@ bool loRaFishLoop(bool displayOn, bool aquariumOnScreen, bool menuOnScreen) {
 void loRaFishFlush() {
   lorafish_lock();
   flushLoRaFish();
+  lorafish_unlock();
+}
+
+// Bedtime quiet (LoRagotchi-DX v1.2.0): while the pet is asleep, Meck-P4 keeps
+// its message tones silent unless the DM sender is a favourite.
+bool loRaFishPetSleeping() {
+  lorafish_lock();
+  const bool asleep = loRaFishIsSleeping();
+  lorafish_unlock();
+  return asleep;
+}
+
+// A control packet arrived (meck_task): counts only replies to a Range Check probe we sent.
+void loRaFishOnControlData(const uint8_t* payload, int len) {
+  if (!payload || len < 14 || (payload[0] & 0xF0) != 0x90) return;   // CTL_TYPE_NODE_DISCOVER_RESP
+  lorafish_lock();
+  uint32_t tag;
+  memcpy(&tag, &payload[2], 4);
+  // payload[1] is the SNR the repeater heard our probe at (x4); the last RX sample is this reply.
+  loRaFishRange.onReply(millis(), tag, (int)lorafish_last_rssi, (int)(lorafish_last_snr * 4.0f),
+                        (int)(int8_t)payload[1]);
   lorafish_unlock();
 }
 
@@ -4313,6 +4711,7 @@ int loRaFishRenderMenu(LoRaFishP4Surface* s) {
   if (loRaFishChannelNotice || loRaFishNameNotice) return 2000;
   if (loRaFishPage == 4 || loRaFishPage == LORAFISH_DX_CONTACT_PAGE) return 1000;  // DX status
   if (loRaFishPage == LORAFISH_PET_SETUP_PAGE || loRaFishPage == 9) return 100;   // the pet preview swims
+  if (loRaFishPage == LORAFISH_RANGE_PAGE) return 500;  // countdown while listening
   return 1000;
 }
 

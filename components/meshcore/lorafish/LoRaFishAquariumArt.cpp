@@ -558,6 +558,26 @@ void drawBubble(LoRaFishP4Surface* s, int cx, int cy, float r) {
   ellipseFlat(t, cx - r * .35f, cy - r * .35f, r * .24f, r * .24f, { 1, 1, 1 }, .85f);
 }
 
+void drawGlint(LoRaFishP4Surface* s, int cx, int cy, float r) {
+  if (!s || !s->buf || r < 1.0f) return;
+  Target t{ s->buf, s->bw, 0, 0, s->bw, s->bh, nullptr };
+  const RGB warm = { 1.0f, .90f, .42f };
+  const int R = (int)ceilf(r) + 1;
+  for (int y = cy - R; y <= cy + R; ++y) {
+    for (int x = cx - R; x <= cx + R; ++x) {
+      const float dx = fabsf(x + .5f - cx), dy = fabsf(y + .5f - cy);
+      // Two thin rays that taper to the tips, and a small soft core.
+      const float w = r * .16f + 0.6f;
+      float a = 0;
+      if (dx <= r) { const float rw = w * (1 - dx / r); if (dy < rw) a = fmaxf(a, 1 - dy / rw); }
+      if (dy <= r) { const float rw = w * (1 - dy / r); if (dx < rw) a = fmaxf(a, 1 - dx / rw); }
+      const float d = sqrtf(dx * dx + dy * dy), core = r * .28f;
+      if (d < core * 2) a = fmaxf(a, (1 - d / (core * 2)) * .9f);
+      if (a > 0) plot(t, x, y, d < core ? RGB{ 1, 1, .9f } : warm, a > 1 ? 1 : a);
+    }
+  }
+}
+
 void dim(LoRaFishP4Surface* s, int x, int y, int w, int h, float keep) {
   if (!s || !s->buf) return;
   for (int Y = y < 0 ? 0 : y; Y < y + h && Y < s->bh; ++Y) {
@@ -951,6 +971,180 @@ void drawScene(LoRaFishP4Surface* s, uint32_t nowMs) {
       drawBubble(s, (int)bx, (int)by, r);
     }
   }
+}
+
+// ---- Life art: the egg and the memorial (LoRagotchi-DX v1.2.0, drawn smooth) ----
+int sandLineY(LoRaFishP4Surface* s) {
+  if (!s) return 0;
+  return s->oy + (int)sceneMap(s->aw, s->ah).floorY;
+}
+
+// A curled fry inside the egg: a tapering body bent round the yolk, head first.
+static void eggFry(Target& t, float cx, float cy, float r, float grow, float wiggle, const RGB& body) {
+  const float rr = r * .58f, span = (2.6f + 1.4f * grow) + wiggle;   // radians of curl
+  const float a0 = 3.55f + wiggle * .5f;
+  const int N = 48;
+  for (int i = N; i >= 0; --i) {
+    const float f = i / (float)N, ang = a0 + span * f;
+    const float rad = r * (.15f * (1 - f) + .035f) * (.75f + .25f * grow);
+    ellipseFlat(t, cx + rr * cosf(ang), cy + rr * sinf(ang), rad, rad, body, .92f);
+  }
+  for (int i = N / 2; i <= N; ++i) {   // a fine fin fringe along the tail
+    const float f = i / (float)N, ang = a0 + span * f;
+    ellipseFlat(t, cx + (rr + r * .06f) * cosf(ang), cy + (rr + r * .06f) * sinf(ang), r * .04f, r * .04f,
+                mix(body, { 1, 1, 1 }, .35f), .5f);
+  }
+  const float hx = cx + rr * cosf(a0), hy = cy + rr * sinf(a0), er = r * (.07f + .05f * grow);
+  ellipseFlat(t, hx, hy, er, er, { .07f, .08f, .11f });
+  ellipseFlat(t, hx - er * .3f, hy - er * .35f, er * .32f, er * .32f, { .92f, .95f, 1 });
+}
+
+// A tiny hatched fish, swimming up out of the opened egg.
+static void eggHatchling(Target& t, float cx, float cy, float r, const RGB& body, float timeS) {
+  const float L = r * .55f, wag = sinf(timeS * 14) * .12f;
+  const float tx[3] = { cx - L * .45f, cx - L * .95f, cx - L * .95f };
+  const float ty[3] = { cy, cy - L * (.32f + wag), cy + L * (.32f - wag) };
+  polygon(t, tx, ty, 3, mix(body, { 1, 1, 1 }, .2f), .9f);
+  ellipseLit(t, cx, cy, L * .5f, L * .24f, body);
+  ellipseFlat(t, cx + L * .28f, cy - L * .05f, L * .07f, L * .07f, { .07f, .08f, .11f });
+}
+
+void drawEgg(LoRaFishP4Surface* s, int cxi, int baseY, const EggArt& e) {
+  if (!s || !s->buf || e.r < 3) return;
+  Target t{ s->buf, s->bw, 0, 0, s->bw, s->bh, nullptr };
+  const float r = e.r, timeS = (e.timeMs % 3600000u) / 1000.0f;
+  const float grow = e.progress > 100 ? 1.0f : e.progress / 100.0f;
+  const RGB tint = unpack(e.tint);
+  const RGB amber = mix({ 1.0f, .74f, .40f }, tint, .35f);
+  const RGB rim = mix({ 1.0f, .52f, .22f }, tint, .35f);
+  // Bob gently on the sand; restless near hatching; a hard wobble as it opens.
+  float wob = sinf(timeS * 1.7f) * .03f * r;
+  if (e.progress >= 80) wob += sinf(timeS * 9.0f) * .035f * r;
+  if (e.hatchPhase == 0) wob = sinf(timeS * 16.0f) * .08f * r;
+  const float cx = cxi + wob, cy = baseY - r * .94f;
+  if (e.shadow) ellipseFlat(t, cxi, baseY + r * .02f, r * .95f, r * .2f, { .04f, .07f, .06f }, .35f);
+
+  const bool opened = e.hatchPhase >= 1;
+  // The jelly: see-through in the middle, denser at the rim; a Mystery egg is cloudy.
+  {
+    const float split = opened ? (e.hatchPhase * .14f * r) : 0;   // halves part as it opens
+    const int x0 = (int)floorf(cx - r - split - 2), x1 = (int)ceilf(cx + r + split + 2);
+    const int y0 = (int)floorf(cy - r - 2), y1 = (int)ceilf(cy + r + 2);
+    for (int y = y0; y <= y1; ++y) {
+      for (int x = x0; x <= x1; ++x) {
+        float dx = x + .5f - cx, dy = y + .5f - cy;
+        if (opened) {   // the two halves slide apart; later only the lower cradle stays
+          if (fabsf(dx) < split) continue;
+          dx += dx < 0 ? split : -split;
+          if (e.hatchPhase >= 3 && dy < -r * .15f) continue;
+        }
+        const float d = sqrtf(dx * dx + dy * dy);
+        if (d > r + 1) continue;
+        const float cov = d < r ? 1 : (r + 1 - d);
+        const float q = d / r, nz = sqrtf(q < 1 ? 1 - q * q : 0), edge = 1 - nz;
+        RGB c = mix(amber, rim, edge);
+        float a = .30f + .55f * powf(edge, 1.6f);
+        if (e.mystery) { c = mix({ .96f, .93f, .88f }, c, .45f); a = .62f + .3f * edge; }
+        if (opened) a *= (e.hatchPhase >= 4 ? .45f : .85f);
+        plot(t, x, y, c, a * cov);
+      }
+    }
+  }
+  if (!opened) {
+    if (!e.mystery) {
+      // Yolk with its oil droplet, then the fry once it has started to form.
+      ellipseLit(t, cx, cy + r * .08f, r * .40f, r * .38f, mix({ 1, .66f, .14f }, tint, .15f), .85f);
+      ellipseFlat(t, cx + r * .12f, cy - r * .02f, r * .09f, r * .09f, { 1, .93f, .62f }, .95f);
+      if (e.progress >= 8) {
+        const float wiggle = sinf(timeS * (e.progress >= 80 ? 6.0f : 1.4f)) * (e.progress >= 80 ? .22f : .08f);
+        eggFry(t, cx, cy, r, grow, wiggle, mix({ .78f, .66f, .55f }, tint, .25f));
+      }
+    } else {
+      // Mystery egg: a soft "?" in place of the fry.
+      const float qx[6] = { cx - r * .22f, cx - r * .14f, cx + r * .10f, cx + r * .20f, cx + r * .02f, cx };
+      const float qy[6] = { cy - r * .28f, cy - r * .44f, cy - r * .44f, cy - r * .22f, cy - r * .02f, cy + r * .14f };
+      thickLine(t, qx, qy, 6, r * .11f, mix(rim, { .3f, .2f, .1f }, .5f), .9f);
+      ellipseFlat(t, cx, cy + r * .36f, r * .07f, r * .07f, mix(rim, { .3f, .2f, .1f }, .5f), .9f);
+    }
+    // The membrane: a thin bright ring, and the light's highlight.
+    for (int k = 0; k < 2; ++k) {
+      const float rr = r - .8f - k * .9f;
+      const int n = (int)(rr * 6.3f);
+      for (int i = 0; i < n; ++i) {
+        const float ang = i * 6.2832f / n;
+        plot(t, (int)(cx + rr * cosf(ang)), (int)(cy + rr * sinf(ang)), { 1, .9f, .72f }, k ? .25f : .45f);
+      }
+    }
+    ellipseFlat(t, cx - r * .38f, cy - r * .42f, r * .20f, r * .13f, { 1, 1, .97f }, .75f);
+    ellipseFlat(t, cx + r * .30f, cy + r * .40f, r * .07f, r * .05f, { 1, 1, .97f }, .35f);
+  } else {
+    // Opening: the fry straightens and swims up out of the egg.
+    const float rise = (e.hatchPhase - 1) * .42f * r;
+    eggHatchling(t, cx, cy - rise, r, mix({ .80f, .68f, .56f }, tint, .3f), timeS);
+  }
+}
+
+// Memorial stone shapes, as an inside test in stone units (u: -1..1 across, v: 0 base .. 1 top).
+static bool memorialInside(unsigned variant, float u, float v) {
+  if (v < 0 || v > 1) return false;
+  if (v < .1f) return fabsf(u) <= 1.0f;                       // the plinth
+  switch (variant % 3) {
+    case 0: {                                                  // rounded headstone
+      const float w = .78f;
+      if (v < .66f) return fabsf(u) <= w;
+      const float dv = (v - .66f) / .34f;
+      return u * u / (w * w) + dv * dv <= 1;
+    }
+    case 1: {                                                  // stepped obelisk with a point
+      if (v < .16f) return fabsf(u) <= .78f;
+      if (v < .82f) return fabsf(u) <= .52f - (v - .16f) * .22f;
+      return fabsf(u) <= (1 - v) / .18f * .37f;
+    }
+    default: {                                                 // winged heart on a pillar
+      if (v < .44f) return fabsf(u) <= .34f;                   // the pillar
+      const float hu = u / .62f, hv = (v - .44f) / .56f * 2.3f - 1.05f;   // heart, y up
+      const float a = hu * hu + hv * hv - 1;
+      if (a * a * a - hu * hu * hv * hv * hv <= 0) return true;
+      const float wu = (fabsf(u) - .86f) / .2f, wv = (v - .78f) / .12f;   // little wings
+      return wu * wu + wv * wv <= 1;
+    }
+  }
+}
+
+int drawMemorial(LoRaFishP4Surface* s, int cx, int baseY, float height, unsigned variant, uint16_t ornament) {
+  if (!s || !s->buf || height < 6) return baseY;
+  Target t{ s->buf, s->bw, 0, 0, s->bw, s->bh, nullptr };
+  const float H = height, W = height * .42f;                  // half width at u = 1
+  ellipseFlat(t, cx, baseY + H * .01f, W * 1.25f, H * .07f, { .04f, .07f, .06f }, .35f);
+  const RGB stone = { .60f, .62f, .64f }, dark = { .36f, .38f, .41f };
+  const RGB orn = unpack(ornament);
+  const bool heart = (variant % 3) == 2;
+  for (int y = (int)(baseY - H - 1); y <= baseY; ++y) {
+    for (int x = (int)(cx - W - 1); x <= (int)(cx + W + 1); ++x) {
+      int hits = 0, lit = 0;
+      for (int sy = 0; sy < 2; ++sy) for (int sx = 0; sx < 2; ++sx) {
+        const float u = (x + .25f + sx * .5f - cx) / W, v = (baseY - (y + .25f + sy * .5f)) / H;
+        if (memorialInside(variant, u, v)) { ++hits; if (!memorialInside(variant, u - .1f, v)) ++lit; }
+      }
+      if (!hits) continue;
+      const float u = (x + .5f - cx) / W, v = (baseY - (y + .5f)) / H;
+      RGB c = mix(dark, stone, .55f + .45f * (1 - (u + 1) * .5f));  // lit from the left
+      if (lit) c = mix(c, { .85f, .87f, .88f }, .5f);                // bright left bevel
+      if (heart && v > .44f && fabsf(u) < .74f) c = mix(c, orn, .6f); // the heart in the pet's colour
+      if (v < .1f) c = mul(c, .82f);                                 // the plinth a shade darker
+      plot(t, x, y, c, hits / 4.0f);
+    }
+  }
+  // The pet's colour as a small ornament (on the heart, its colour is the heart).
+  if (!heart) {
+    const float oy = baseY - H * ((variant % 3) == 1 ? .74f : .80f), orr = H * .05f;
+    ellipseFlat(t, cx - orr * .7f, oy, orr, orr, orn);
+    ellipseFlat(t, cx + orr * .7f, oy, orr, orr, orn);
+    const float hx[3] = { cx - orr * 1.6f, cx + orr * 1.6f, cx };
+    const float hy[3] = { oy + orr * .2f, oy + orr * .2f, oy + orr * 2.0f };
+    polygon(t, hx, hy, 3, orn, 1);
+  }
+  return heart ? (int)(baseY - H * .3f) : (int)(baseY - H * .45f);
 }
 
 }  // namespace LoRaFishAquariumArt

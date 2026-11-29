@@ -28,6 +28,7 @@
 #include "LoRaFish.h"
 #include "LoRaFishAquariumArt.h"
 #include "LoRaFishMesh.h"
+#include "LoRaFishBedtime.h"
 
 extern "C" bool meck_ui_lorafish_page_showing(void);
 extern "C" bool meck_screen_is_off(void);
@@ -197,6 +198,22 @@ static volatile bool s_menu_dirty = false;                  // redraw the fish s
 static volatile bool s_tank_visible = false;
 static volatile bool s_menu_visible = false;
 
+// ---- Bedtime quiet ----------------------------------------------------------------
+static volatile bool s_pet_asleep = false;
+static volatile bool s_dm_tone_ok = false;
+extern "C" void lorafish_note_dm(bool sender_is_favourite) {
+    if (LoRaFishBedtime::quiet(s_pet_asleep, sender_is_favourite)) return;
+    s_dm_tone_ok = true;
+}
+extern "C" bool lorafish_dm_tone_allowed(void) {
+    const bool ok = s_dm_tone_ok;
+    s_dm_tone_ok = false;
+    return ok;
+}
+extern "C" bool lorafish_channel_tone_allowed(void) {
+    return !LoRaFishBedtime::quiet(s_pet_asleep, false);   // channels have no favourites
+}
+
 // ---- meck_task side -------------------------------------------------------------
 extern "C" void lorafish_app_begin(const char* node_name, void* rtc_clock) {
     loragotchiDXLoad();   // DX visit state (every boot brings the fish home)
@@ -219,6 +236,7 @@ extern "C" void lorafish_app_service(void) {
         s_menu_dirty = true;
     }
     if (loRaFishLoop(true, s_tank_visible, s_menu_visible)) s_came_home = true;
+    s_pet_asleep = loRaFishPetSleeping();
 
     // TEMPORARY memory check (fish build only): every 3 s, the chip's own RAM
     // (free / largest block / lowest ever), the DMA-capable part of it, PSRAM,
@@ -279,6 +297,17 @@ static void on_tank_long_press(lv_event_t* e) {
 }
 
 static void timer_cb(lv_timer_t* t);
+
+// Enter on the aquarium page: when the Choose Water Pet (or egg) prompt is
+// showing, open the fish screen as the long press does. Otherwise the key is
+// left to Meck's home navigation.
+extern "C" bool lorafish_ui_tank_enter(void) {
+    lorafish_lock();
+    const bool prompt = loRaFishTankNeedsSetup();
+    lorafish_unlock();
+    if (prompt) lorafish_ui_open_menu();
+    return prompt;
+}
 
 static void ensure_timer() {
     if (!s_timer) s_timer = lv_timer_create(timer_cb, 20, NULL);

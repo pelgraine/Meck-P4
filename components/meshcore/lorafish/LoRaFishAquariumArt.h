@@ -39,6 +39,31 @@ void drawCreature(LoRaFishP4Surface* s, int cx, int cy, const Creature& c);
 // One bubble of radius r pixels centred at (cx, cy).
 void drawBubble(LoRaFishP4Surface* s, int cx, int cy, float r);
 
+// The pet's egg (LoRagotchi-DX v1.2.0 life art, drawn smooth): a see-through
+// fish egg with its yolk and a curled-up fry, resting with its base at baseY.
+struct EggArt {
+  float r = 30;              // radius, pixels
+  uint16_t tint = 0xFD20;    // the egg's personal colour (RGB565)
+  unsigned progress = 0;     // 0..100 through the egg time (the fry grows)
+  bool mystery = false;      // Mystery egg: cloudy, with a "?" instead of the fry
+  int hatchPhase = -1;       // -1 not hatching; 0..4 the final 12 seconds
+  uint32_t timeMs = 0;
+  bool shadow = true;        // a soft shadow under it (on the sand)
+};
+void drawEgg(LoRaFishP4Surface* s, int cx, int baseY, const EggArt& e);
+
+// A memorial stone with its base at baseY: 0 rounded headstone, 1 obelisk,
+// 2 winged heart. height in pixels; ornament is the pet's colour (RGB565).
+// Returns the y of the middle of the stone's face (for its RIP text).
+int drawMemorial(LoRaFishP4Surface* s, int cx, int baseY, float height, unsigned variant, uint16_t ornament);
+
+// The sand line of the tank scenery, in surface pixels.
+int sandLineY(LoRaFishP4Surface* s);
+
+// One warm yellow glint (a soft four-point star) of radius r pixels: the
+// pet's "mesh weather" sparkle (LoRagotchi-DX v1.2.0 pet senses).
+void drawGlint(LoRaFishP4Surface* s, int cx, int cy, float r);
+
 // Darken a rectangle to `keep` of its brightness (under the setup prompt on
 // the tank, and the strip behind the status line).
 void dim(LoRaFishP4Surface* s, int x, int y, int w, int h, float keep = .35f);

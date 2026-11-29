@@ -12,7 +12,10 @@
 #include <stdio.h>
 #include <string.h>
 #include "nvs.h"
+#include <new>
+#include "esp_heap_caps.h"
 #include "LoRaFishMesh.h"
+#include "LoRaFishRfStats.h"
 #include "LoRagotchiChannelStatus.h"
 
 LoRagotchiChannel::Result LoRagotchiChannel::startupResult = LoRagotchiChannel::Result::AlreadyJoined;
@@ -43,6 +46,16 @@ float lorafish_last_rssi = -127.0f;
 float lorafish_last_snr = 0.0f;
 unsigned long lorafish_last_rf_ms = 0;
 uint32_t lorafish_rf_sample_seq = 0;
+
+LoRaFishRfStats::Window* lorafish_rf_stats = nullptr;
+void lorafish_rf_stats_record(uint32_t now, const uint8_t* raw, int len) {
+    if (!lorafish_rf_stats) {
+        void* mem = heap_caps_malloc(sizeof(LoRaFishRfStats::Window), MALLOC_CAP_SPIRAM);
+        if (!mem) return;
+        lorafish_rf_stats = new (mem) LoRaFishRfStats::Window();
+    }
+    lorafish_rf_stats->record(now, raw, len);
+}
 
 static constexpr uint32_t LORAFISH_DX_STATE_MAGIC = 0x4C464732UL; // "LFG2"
 static constexpr uint16_t LORAFISH_DX_STATE_VERSION = 4;

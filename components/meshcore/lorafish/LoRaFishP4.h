@@ -55,6 +55,8 @@ void lorafish_ui_set_page_visible(bool visible);
 void lorafish_ui_open_menu(void);
 // True while the fish screen is the active screen.
 bool lorafish_ui_menu_active(void);
+// Enter on the aquarium page: opens the fish screen when its prompt is showing (true = handled).
+bool lorafish_ui_tank_enter(void);
 // A K270 key while the fish screen is active (LV_KEY_* or a character).
 // Returns true when it was used.
 bool lorafish_ui_menu_key(uint32_t key);
@@ -63,6 +65,12 @@ bool lorafish_ui_menu_key(uint32_t key);
 void lorafish_app_begin(const char* node_name, void* rtc_clock);
 void lorafish_app_service(void);   // every meck_task loop: pet loop + queued input
 void lorafish_app_flush(void);     // before a power-off or restart
+
+// Bedtime quiet (LoRagotchi-DX v1.2.0): while the pet sleeps, message tones stay
+// silent; a DM from a favourite still gets its tone.
+void lorafish_note_dm(bool sender_is_favourite);   // meck_task, each received DM
+bool lorafish_dm_tone_allowed(void);    // LVGL task: consumes the DM permission
+bool lorafish_channel_tone_allowed(void);           // LVGL task
 
 #ifdef __cplusplus
 }
