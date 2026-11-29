@@ -30,6 +30,7 @@
 #include "LoRaFishMesh.h"
 
 extern "C" bool meck_ui_lorafish_page_showing(void);
+extern "C" bool meck_screen_is_off(void);
 extern "C" void meck_ui_show_lorafish_page(void);
 extern "C" void lock_screen_scroll(lv_obj_t *scr);
 extern "C" uint16_t meck_battery_get_mv(void);
@@ -293,14 +294,11 @@ extern "C" void lorafish_ui_create_page(void* tile_v) {
     const int side = 20, bottom = landscape ? 16 : 20;
     const int w = (int)W - 2 * side, h = (int)H - top - bottom;
     if (w <= 0 || h <= 0) return;
+    // The picture buffer is taken only while the page is on screen (see
+    // tank_acquire / tank_release); until then the canvas stays hidden.
     free_buf(&s_tank_buf);
-    s_tank_buf = (uint16_t*)heap_caps_calloc((size_t)w * h, 2, MALLOC_CAP_SPIRAM);
-    if (!s_tank_buf) {
-        printf("LoRaFish: no memory for the tank canvas (%dx%d)\n", w, h);
-        return;
-    }
     s_tank_canvas = lv_canvas_create(tile);
-    lv_canvas_set_buffer(s_tank_canvas, s_tank_buf, w, h, LV_COLOR_FORMAT_RGB565);
+    lv_obj_add_flag(s_tank_canvas, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_pos(s_tank_canvas, side, top);
     lv_obj_set_style_radius(s_tank_canvas, 18, 0);
     lv_obj_set_style_clip_corner(s_tank_canvas, true, 0);
@@ -310,7 +308,7 @@ extern "C" void lorafish_ui_create_page(void* tile_v) {
 
     // The pet's coordinates: the same size of fish in both orientations.
     LoRaFishP4Surface& s = s_tank_surf;
-    s.buf = s_tank_buf; s.bw = w; s.bh = h; s.canvas = s_tank_canvas;
+    s.buf = NULL; s.bw = w; s.bh = h; s.canvas = s_tank_canvas;
     s.ox = 0; s.oy = 0; s.aw = w; s.ah = h;
     const float base = landscape ? h * 1.13f : (float)w;
     s.scale = base / 128.0f;
@@ -318,6 +316,40 @@ extern "C" void lorafish_ui_create_page(void* tile_v) {
     s.landscape = landscape;
     s_tank_next = 0;
     ensure_timer();
+}
+
+// Take the tank's PSRAM only while the page is on screen with the screen on.
+static bool tank_acquire() {
+    if (!s_tank_canvas) return false;
+    if (s_tank_buf) return true;
+    static bool s_warned = false;
+    const int w = s_tank_surf.bw, h = s_tank_surf.bh;
+    s_tank_buf = (uint16_t*)heap_caps_calloc((size_t)w * h, 2, MALLOC_CAP_SPIRAM);
+    if (!s_tank_buf) {
+        if (!s_warned) printf("LoRaFish: no memory for the tank canvas (%dx%d)\n", w, h);
+        s_warned = true;
+        return false;
+    }
+    s_warned = false;
+    lv_canvas_set_buffer(s_tank_canvas, s_tank_buf, w, h, LV_COLOR_FORMAT_RGB565);
+    s_tank_surf.buf = s_tank_buf;
+    lv_obj_clear_flag(s_tank_canvas, LV_OBJ_FLAG_HIDDEN);
+    s_tank_next = 0;
+    return true;
+}
+
+// Give the tank's PSRAM back (picture and scenery layers) when the page is
+// left or the screen goes off. The canvas is hidden first so LVGL never
+// draws from the freed buffer.
+static void tank_release() {
+    if (s_tank_canvas) {
+        lv_obj_add_flag(s_tank_canvas, LV_OBJ_FLAG_HIDDEN);
+        const void* src = lv_image_get_src(s_tank_canvas);
+        if (src) lv_image_cache_drop(src);
+    }
+    s_tank_surf.buf = NULL;
+    free_buf(&s_tank_buf);
+    LoRaFishAquariumArt::releaseScene();
 }
 
 extern "C" void lorafish_ui_page_destroyed(void) {
@@ -503,7 +535,14 @@ static void timer_cb(lv_timer_t* t) {
     if (s_menu_scr && lv_screen_active() != s_menu_scr) close_menu_screen();
 
     s_menu_visible = lorafish_ui_menu_active();
-    s_tank_visible = s_tank_canvas && meck_ui_lorafish_page_showing();
+    // The tank is drawn only while its page is showing with the screen on;
+    // otherwise its PSRAM is given back.
+    const bool tank_wanted = s_tank_canvas && meck_ui_lorafish_page_showing() && !meck_screen_is_off();
+    if (tank_wanted) s_tank_visible = tank_acquire();
+    else {
+        s_tank_visible = false;
+        if (s_tank_buf) tank_release();
+    }
 
     if (s_tank_visible && s_tank_surf.buf && (int32_t)(now - s_tank_next) >= 0) {
         lorafish_lock();

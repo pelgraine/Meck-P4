@@ -102,9 +102,15 @@ static void ellipseLit(Target& t, float cx, float cy, float rx, float ry, const 
 
 // Filled polygon, anti-aliased by 4 sub-scanlines and fractional span ends.
 // Works for concave shapes (even-odd).
-static float s_cover[1600];
+// Scratch coverage row: in PSRAM, so it doesn't take the chip's own RAM.
+static const int kCoverMax = 1600;
+static float* s_cover = nullptr;
 static void polygon(Target& t, const float* px, const float* py, int n, const RGB& c, float alpha) {
   if (n < 3) return;
+  if (!s_cover) {
+    s_cover = (float*)heap_caps_malloc(sizeof(float) * kCoverMax, MALLOC_CAP_SPIRAM);
+    if (!s_cover) return;
+  }
   float minx = px[0], maxx = px[0], miny = py[0], maxy = py[0];
   for (int i = 1; i < n; ++i) {
     if (px[i] < minx) minx = px[i];
@@ -119,7 +125,7 @@ static void polygon(Target& t, const float* px, const float* py, int n, const RG
   if (y0 < t.cy0) y0 = t.cy0;
   if (y1 > t.cy1 - 1) y1 = t.cy1 - 1;
   const int w = x1 - x0 + 1;
-  if (w <= 0 || y1 < y0 || w > (int)(sizeof(s_cover) / sizeof(s_cover[0]))) return;
+  if (w <= 0 || y1 < y0 || w > kCoverMax) return;
   float xs[16];
   for (int y = y0; y <= y1; ++y) {
     memset(s_cover, 0, sizeof(float) * w);
