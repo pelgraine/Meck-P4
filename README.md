@@ -1243,6 +1243,8 @@ Sound plays through the speaker at the **volume set in the audio player**. Launc
 
 The LoRaGotchi build is in Meck P4 v0.9.3 onwards as a Bluetooth companion, currently only for the AMOLED LR2021 (both keyboard and without). The **[LoRaGotchi guide](information/Meck%20Docs/loragotchiguide.md)** covers building it, looking after the pet, visits, every menu, and the credits.
 
+If you have the TFT or the AMOLED SX1262 (WiFi) and would like a LoRaGotchi build for it, please let pelgraine know in the Discord channel or in a [GitHub issue](https://github.com/pelgraine/Meck-P4/issues).
+
 -----
 
 ## Voice Notes
